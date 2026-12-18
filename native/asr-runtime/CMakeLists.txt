@@ -108,8 +108,32 @@ endfunction()
 sd_asr_executable(SuperDictateOnnxHost host/onnx_host_main.cpp)
 sd_asr_executable(sd_asr_cli tools/sd_asr_cli.cpp)
 
+# Personal learning (docs/specs/personal-model-learning-spec.md): a separate
+# short-lived process, so training never shares memory or a crash with the
+# recognizer.
+add_library(sd_asr_learn STATIC
+  src/learn/learner.cpp
+  src/learn/rnnt_net.cpp
+  src/learn/teacher.cpp
+)
+target_include_directories(sd_asr_learn
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party" "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+target_link_libraries(sd_asr_learn PUBLIC sd_asr Threads::Threads)
+if(MSVC)
+  target_compile_options(sd_asr_learn PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(sd_asr_learn PRIVATE -Wall -Wextra -O3 -fno-math-errno)
+  # The Swift targets already require AVX2 on Intel Macs.
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set_source_files_properties(src/learn/rnnt_net.cpp src/learn/learner.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  endif()
+endif()
+sd_asr_executable(SuperDictateLearner host/learner_main.cpp)
+target_link_libraries(SuperDictateLearner PRIVATE sd_asr_learn)
+
 if(WIN32)
-  foreach(_exe SuperDictateOnnxHost sd_asr_cli)
+  foreach(_exe SuperDictateOnnxHost SuperDictateLearner sd_asr_cli)
     add_custom_command(TARGET ${_exe} POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SD_ASR_ORT_ROOT}/lib/onnxruntime.dll" "$<TARGET_FILE_DIR:${_exe}>")
   endforeach()
@@ -123,6 +147,9 @@ if(SD_ASR_BUILD_TESTS)
   sd_asr_executable(sd_asr_ipc_tests tests/ipc_tests.cpp)
   sd_asr_executable(sd_asr_model_tests tests/model_tests.cpp)
   sd_asr_executable(sd_asr_punct_tests tests/punct_tests.cpp)
+  sd_asr_executable(sd_asr_learn_tests tests/learn_tests.cpp)
+  target_link_libraries(sd_asr_learn_tests PRIVATE sd_asr_learn)
+  add_test(NAME learn COMMAND sd_asr_learn_tests)
   add_test(NAME contract COMMAND sd_asr_contract_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
   add_test(NAME ipc COMMAND sd_asr_ipc_tests)
   # Skips (exit 77) unless SD_ASR_TEST_MODEL_DIR / SD_ASR_TEST_GOLDEN_DIR are set.

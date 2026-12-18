@@ -284,7 +284,7 @@ final class PostInsertionEditWatcher {
     private static let secureSubroles: Set<String> = ["AXSecureTextField"]
 
     private let store: VocabularyStore
-    private let onLearned: (VocabularyRecord, NSRect?) -> Void
+    private let onLearned: (NSRect?) -> Void
     /// A learn candidate entered its confirm window — the UI shows the
     /// pending toast (Enter = save now, Esc = cancel, timer = auto-save).
     private let onPendingCandidate: (LearnCandidate, NSRect?) -> Void
@@ -302,10 +302,14 @@ final class PostInsertionEditWatcher {
     private var confirmTask: Task<Void, Never>?
     private var expiryTask: Task<Void, Never>?
     private var pendingCandidate: LearnCandidate?
+    /// Set when the pending candidate changes a word the corrector put in.
+    private var pendingCorrectorFix: CorrectorFix?
+    private var context = InsertionContext()
+    private var editedRegion: String?
     private var watchGeneration: Int = 0
 
     init(store: VocabularyStore,
-         onLearned: @escaping (VocabularyRecord, NSRect?) -> Void,
+         onLearned: @escaping (NSRect?) -> Void,
          onPendingCandidate: @escaping (LearnCandidate, NSRect?) -> Void,
          onPendingCleared: @escaping () -> Void) {
         self.store = store
@@ -335,8 +339,32 @@ final class PostInsertionEditWatcher {
         log("PostInsertionEditWatcher: pending candidate cancelled by user (Escape); continuing to watch")
     }
 
-    func beginWatching(insertedText: String, target: FocusedTextTarget) {
+    /// Where the inserted text came from.
+    struct InsertionContext {
+        /// The corrector's input and output; nil when it did not run or a
+        /// rewrite followed it.
+        var correctorInput: String?
+        var correctorOutput: String?
+        var learnsVocabulary = true
+        /// Called once, when the watch ends, with the text as the user left
+        /// it; not called when it was not edited.
+        var onEdited: ((String) -> Void)?
+    }
+
+    /// Whether `edited` is still the inserted text with a few corrections,
+    /// and not a cleared field or another message.
+    nonisolated static func isStillTheSameText(_ inserted: String, _ edited: String) -> Bool {
+        func words(_ text: String) -> [String] {
+            text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        }
+        let before = words(inserted), after = words(edited)
+        let kept = before.count - after.difference(from: before).removals.count
+        return !before.isEmpty && kept * 2 >= before.count && after.count <= before.count * 2 + 10
+    }
+
+    func beginWatching(insertedText: String, target: FocusedTextTarget, context: InsertionContext = InsertionContext()) {
         stopWatching()
+        self.context = context
         watchGeneration += 1
         let generation = watchGeneration
         log("PostInsertionEditWatcher: beginWatching app=\(target.applicationName ?? "?") role=\(target.role ?? "?") subrole=\(target.subrole ?? "nil") insertedLength=\(insertedText.count)")
@@ -421,6 +449,10 @@ final class PostInsertionEditWatcher {
     }
 
     func stopWatching() {
+        if let editedRegion { context.onEdited?(editedRegion) }
+        editedRegion = nil
+        context = InsertionContext()
+        pendingCorrectorFix = nil
         expiryTask?.cancel()
         expiryTask = nil
         debounceTask?.cancel()
@@ -572,6 +604,10 @@ final class PostInsertionEditWatcher {
         let middleRange = NSRange(location: prefixLength, length: currentNSString.length - prefixLength - suffixLength)
         let currentInsertedRegion = currentNSString.substring(with: middleRange)
 
+        if Self.isStillTheSameText(insertedText, currentInsertedRegion) { editedRegion = currentInsertedRegion }
+        guard context.learnsVocabulary else { return }
+        pendingCorrectorFix = nil
+
         guard let candidate = LearnCandidateDetector.candidate(insertedText: insertedText, editedText: currentInsertedRegion) else {
             // No learnable candidate anymore: a pending toast for the stale
             // candidate must come down with it.
@@ -591,6 +627,17 @@ final class PostInsertionEditWatcher {
         // candidate shows no toast and writes nothing; an undo is applied
         // after the same confirm window, without a toast. The store
         // re-runs the review inside its transaction at commit time.
+        if let input = context.correctorInput, let output = context.correctorOutput,
+           let heard = CorrectorFixes.heard(behind: candidate.source, input: input, output: output) {
+            guard !heard.isEmpty else {
+                log("PostInsertionEditWatcher: evaluateEdit — the edit changes text the corrector rewrote too freely for a rule; continuing to watch")
+                return
+            }
+            pendingCorrectorFix = CorrectorFix(heard: heard, corrector: candidate.source, wanted: candidate.replacement)
+            log("PostInsertionEditWatcher: evaluateEdit — the edit fixes the corrector's own mistake; saving in \(Int(Self.confirmSeconds))s")
+            schedulePendingCandidate(candidate, displayed: candidate)
+            return
+        }
         let verdict = VocabularyHygiene.review(source: candidate.source, replacement: candidate.replacement,
                                                existing: store.all())
         let displayed: LearnCandidate?
@@ -611,13 +658,17 @@ final class PostInsertionEditWatcher {
             log("PostInsertionEditWatcher: evaluateEdit — learn candidate found: \"\(candidate.source)\" → \"\(candidate.replacement)\" (stored as \"\(source)\" → \"\(replacement)\", \(rewrites.count) chain rewrite(s)); showing pending toast, auto-save in \(Int(Self.confirmSeconds))s (Enter = now, Esc = cancel)")
             displayed = LearnCandidate(source: source, replacement: replacement)
         }
+        schedulePendingCandidate(candidate, displayed: displayed)
+    }
+
+    private func schedulePendingCandidate(_ candidate: LearnCandidate, displayed: LearnCandidate?) {
         // A candidate was found. Show the pending toast and start (or
         // restart) the auto-save timer; only if it fires uninterrupted
         // (no further edits, which would cancel it via handleNotification)
         // do we actually save.
         pendingCandidate = candidate
         if let displayed {
-            onPendingCandidate(displayed, resolveElementFrame(observedElement))
+            onPendingCandidate(displayed, observedElement.flatMap(resolveElementFrame))
         }
         let generation = watchGeneration
         confirmTask?.cancel()
@@ -668,21 +719,28 @@ final class PostInsertionEditWatcher {
         // compared against the original full transcript (which would often
         // produce one oversized diff or no candidate at all).
         let regionAfterEdit = currentInsertedRegion()
-        switch store.commitLearned(source: candidate.source, replacement: candidate.replacement) {
-        case .learned(let record):
-            log("PostInsertionEditWatcher: recorded new correction id=\(record.id)")
-            let frame = observedElement.flatMap(resolveElementFrame)
-            onLearned(record, frame)
-        case .undone(let record):
-            log("PostInsertionEditWatcher: undo — deleted reverted entry id=\(record.id)")
-            onPendingCleared()
-        case .rejected(let reason):
-            // The store changed since evaluateEdit (e.g. a sync landed).
-            log("PostInsertionEditWatcher: candidate rejected by hygiene at commit (\(reason.rawValue))")
-            onPendingCleared()
-        case .declined(let why):
-            log("PostInsertionEditWatcher: commitLearned declined (\(why))")
-            onPendingCleared()
+        if let fix = pendingCorrectorFix {
+            pendingCorrectorFix = nil
+            CorrectorFixes.add(fix)
+            log("PostInsertionEditWatcher: saved a fix to apply after the corrector")
+            onLearned(observedElement.flatMap(resolveElementFrame))
+        } else {
+            switch store.commitLearned(source: candidate.source, replacement: candidate.replacement) {
+            case .learned(let record):
+                log("PostInsertionEditWatcher: recorded new correction id=\(record.id)")
+                let frame = observedElement.flatMap(resolveElementFrame)
+                onLearned(frame)
+            case .undone(let record):
+                log("PostInsertionEditWatcher: undo — deleted reverted entry id=\(record.id)")
+                onPendingCleared()
+            case .rejected(let reason):
+                // The store changed since evaluateEdit (e.g. a sync landed).
+                log("PostInsertionEditWatcher: candidate rejected by hygiene at commit (\(reason.rawValue))")
+                onPendingCleared()
+            case .declined(let why):
+                log("PostInsertionEditWatcher: commitLearned declined (\(why))")
+                onPendingCleared()
+            }
         }
 
         pendingCandidate = nil

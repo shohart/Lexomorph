@@ -272,6 +272,20 @@ extension LexomorphControlPanelApp {
             ))
         }
 
+        vocabRows.append(toggleRow(
+            title: t("Обучать распознавание на моих диктовках", "Let recognition learn from my dictations"),
+            detail: t("Когда Mac свободен, модель речи сама учится на исправлениях корректора и ваших правках. Для этого записи голоса хранятся на этом Mac (до 3 ГБ и 180 дней) и никуда не отправляются.",
+                      "When the Mac is idle, the speech model learns from the corrector's fixes and your edits. Voice recordings are kept on this Mac for that (up to 3 GB and 180 days) and are never sent anywhere."),
+            isOn: draft.personalLearningEnabled,
+            action: #selector(togglePersonalLearningSetting(_:)),
+            hint: t("Если выключить, записи больше не сохраняются, обучение останавливается и работает исходная модель. Учится только модель речи GigaAM v3.",
+                    "When off, nothing is recorded, learning stops, and the original model is used. Only the GigaAM v3 speech model can learn.")
+        ))
+        let learningUsage = LearningStore.usage()
+        if draft.personalLearningEnabled || learningUsage.count > 0 {
+            vocabRows.append(personalLearningStatusRow(usage: learningUsage, enabled: draft.personalLearningEnabled))
+        }
+
         let vocabCard = settingsCard(
             title: t("Словарь и обучение", "Vocabulary & Learning"),
             symbol: "book.closed",
@@ -308,6 +322,39 @@ extension LexomorphControlPanelApp {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         return stack
+    }
+
+    private func personalLearningStatusRow(usage: (count: Int, bytes: Int64), enabled: Bool) -> NSView {
+        let status = LearningStatus.load()
+        var lines = [t("Записей: \(usage.count) · \(usage.bytes / 1_048_576) МБ", "Recordings: \(usage.count) · \(usage.bytes / 1_048_576) MB")]
+        let percent = Int(status.fraction * 100)
+        if status.running {
+            lines.append(t("идёт обучение, \(percent)%", "learning, \(percent)%"))
+        } else if let learnedAt = status.learnedAt {
+            let day = DateFormatter.localizedString(from: learnedAt, dateStyle: .short, timeStyle: .short)
+            lines.append(t("личная модель от \(day)", "personal model from \(day)"))
+        }
+        if !status.running, let reason = status.lastReason {
+            switch reason {
+            case "not_enough_lessons": lines.append(t("пока мало исправлений", "not enough corrections yet"))
+            case "no_improvement", "would_spoil_other_words":
+                lines.append(t("последняя попытка не дала улучшения и отброшена", "the last attempt brought no improvement and was dropped"))
+            case "cancelled": break
+            default: lines.append(t("последняя попытка не удалась, подробности в журнале", "the last attempt failed, see the log"))
+            }
+        }
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.addArrangedSubview(panelLabel(lines.joined(separator: " · "), size: 11.5, color: .secondaryLabelColor))
+        row.addArrangedSubview(NSView())
+        row.addArrangedSubview(panelButton(t("Обучить сейчас", "Learn Now"),
+                                           action: #selector(runPersonalLearningNow(_:)),
+                                           enabled: enabled && !status.running))
+        row.addArrangedSubview(panelButton(t("Удалить всё…", "Delete All…"),
+                                           action: #selector(deletePersonalLearningData(_:))))
+        return row
     }
 
     private func vocabularyOpenRow(vocabCount: Int, hotwordsCount: Int) -> NSView {

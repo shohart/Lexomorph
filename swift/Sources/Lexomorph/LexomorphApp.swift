@@ -162,7 +162,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     // `if let textInsertionTarget, ...` wiring at the insertion call site.
     private lazy var postInsertionWatcher = PostInsertionEditWatcher(
         store: settings.vocabularyStore,
-        onLearned: { [weak self] _, _ in
+        onLearned: { [weak self] _ in
             self?.vocabularyLearnedToastController.markSaved()
         },
         onPendingCandidate: { [weak self] candidate, targetFrame in
@@ -172,6 +172,12 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             self?.vocabularyLearnedToastController.dismissPending()
         }
     )
+    private lazy var personalLearning = PersonalLearningCoordinator(
+        settings: settings,
+        isDictating: { [weak self] in self.map { $0.isRecording || $0.isBusy } ?? true },
+        onNewModel: { [weak self] in self?.reloadSpeechModelWhenIdle() })
+    private var speechModelReloadTask: Task<Void, Never>?
+    private var lastKnownPersonalLearning = false
     private let vocabularyLearnedToastController = VocabularyLearnedToastController()
     // Account sync of the vocabulary (VocabularySync.swift): the agent owns
     // the automatic triggers (launch, 5 s after a local edit, every 15 min).
@@ -390,6 +396,8 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         setMenuBarState(.loading)
         startCorrectionSyncIfConfigured()
         vocabularySync.start()
+        lastKnownPersonalLearning = settings.personalLearningEnabled
+        personalLearning.start()
         HardwareCapabilities.shared.warmUpAsync()
         rebuildMenu()
 
@@ -489,6 +497,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         controlPanelLaunchInProgress = false
         hotkeyRecorder?.cancel()
         hotkeyRecorder = nil
+        personalLearning.stop()
         let postprocessing = llmPostprocessing
         Task { await postprocessing.stop() }
         publishAgentState(status: "stopping", detail: "Dictation service is stopping.")
@@ -533,6 +542,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                            selector: #selector(settingsDidChangeLive(_:)),
                            name: SETTINGS_LIVE_CHANGED_NOTIFICATION,
                            object: nil)
+        center.addObserver(self,
+                           selector: #selector(learningRunRequested(_:)),
+                           name: LEARNING_RUN_NOW_NOTIFICATION,
+                           object: nil)
+        center.addObserver(self,
+                           selector: #selector(learningDataDeleted(_:)),
+                           name: LEARNING_DATA_DELETED_NOTIFICATION,
+                           object: nil)
     }
 
     /// The settings window saved settings that apply without a restart:
@@ -562,6 +579,12 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                 clearUpdateReminderPause()
             }
         }
+        personalLearning.settingsChanged()
+        if settings.personalLearningEnabled != lastKnownPersonalLearning {
+            lastKnownPersonalLearning = settings.personalLearningEnabled
+            log("learning: turned \(lastKnownPersonalLearning ? "on" : "off")")
+            if FileManager.default.fileExists(atPath: PersonalModel.directory.path) { reloadSpeechModelWhenIdle() }
+        }
         rebuildMenu()
         Task { [llmPostprocessing, settings] in
             if settings.llmUseGPU != previousLLMUseGPU {
@@ -572,6 +595,38 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         }
     }
 
+    @objc private func learningRunRequested(_ notification: Notification) {
+        _ = settings.refreshFromDisk()
+        personalLearning.run()
+    }
+
+    @objc private func learningDataDeleted(_ notification: Notification) {
+        personalLearning.settingsChanged()
+        reloadSpeechModelWhenIdle()
+    }
+
+    /// Switches between the original and the personal model between
+    /// dictations; the running one serves until the other is loaded.
+    private func reloadSpeechModelWhenIdle() {
+        speechModelReloadTask?.cancel()
+        speechModelReloadTask = Task { @MainActor [weak self] in
+            for _ in 0..<600 {
+                guard let self, !Task.isCancelled, !self.isTerminating else { return }
+                await self.asr.setUsesPersonalModel(self.settings.personalLearningEnabled)
+                do {
+                    if !self.isRecording, !self.isBusy, try await self.asr.reload() {
+                        log("ASR: model switched")
+                        return
+                    }
+                } catch {
+                    log("ASR: cannot switch the model (\(error.localizedDescription)); the running one stays")
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
     private func removeHotkeyCaptureObservers() {
         hotkeyCaptureFailsafeTimer?.invalidate()
         hotkeyCaptureFailsafeTimer = nil
@@ -579,6 +634,8 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         center.removeObserver(self, name: HOTKEY_CAPTURE_BEGIN_NOTIFICATION, object: nil)
         center.removeObserver(self, name: HOTKEY_CAPTURE_END_NOTIFICATION, object: nil)
         center.removeObserver(self, name: SETTINGS_LIVE_CHANGED_NOTIFICATION, object: nil)
+        center.removeObserver(self, name: LEARNING_RUN_NOW_NOTIFICATION, object: nil)
+        center.removeObserver(self, name: LEARNING_DATA_DELETED_NOTIFICATION, object: nil)
     }
 
     @objc private func externalHotkeyCaptureDidBegin(_ notification: Notification) {
@@ -737,6 +794,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
             do {
                 let throttler = ProgressThrottler()
+                await asr.setUsesPersonalModel(settings.personalLearningEnabled)
                 try await asr.load(profile: speechModelProfile) { [weak self] fractionCompleted in
                     let title = speechModelStartupStatusTitle(fractionCompleted)
                     let fraction = speechModelStartupProgressValue(fractionCompleted)
@@ -2463,10 +2521,20 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                         log("filler words removed: \(processed.removedFillerWordCount)")
                     }
                     showCorrectingHUD()
-                    let cleaned = await llmPostprocessing.finalizedText(processed.text, settings: settings)
+                    let postprocessed = await llmPostprocessing.postprocessed(processed.text, settings: settings)
+                    let cleaned = postprocessed.text
                     DictationTrace.record(asr: transcription.text, rules: processed.text, final: cleaned)
                     if completed.transcription.hadSegmentFailure {
                         dictationFailed = true
+                    }
+                    // Not in password fields, and only complete dictations.
+                    var recordingID: String?
+                    if settings.personalLearningEnabled, !completed.transcription.hadSegmentFailure, !cleaned.isEmpty,
+                       !isSecureInputActive() {
+                        let id = UUID().uuidString.lowercased()
+                        recordingID = id
+                        LearningStore.record(id: id, samples: samples, asr: transcription.text, rules: processed.text,
+                                             result: postprocessed, device: settings.inputDevice)
                     }
                     log("\(String(format: "%.2f", dur)) s audio → \(String(format: "%.2f", asrTiming.totalSeconds)) s → \(cleaned.count) chars")
                     if !cleaned.isEmpty {
@@ -2578,11 +2646,20 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                             dictationFailed = true
                         }
 
-                        if inserted, settings.autoLearnVocabularyEnabled {
+                        if inserted, settings.autoLearnVocabularyEnabled || recordingID != nil {
+                            var context = PostInsertionEditWatcher.InsertionContext(
+                                learnsVocabulary: settings.autoLearnVocabularyEnabled)
+                            if !postprocessed.rewritten {
+                                context.correctorInput = processed.text
+                                context.correctorOutput = postprocessed.corrected
+                            }
+                            if let recordingID, !postprocessed.rewritten {
+                                context.onEdited = { LearningStore.attachEdit(id: recordingID, edited: $0) }
+                            }
                             if let textInsertionTarget, route == .usedFocusedTarget {
                                 // We already have a live FocusedTextTarget from the
                                 // AX-targeted insertion path — reuse it, no extra AX round-trip.
-                                postInsertionWatcher.beginWatching(insertedText: textToInsert, target: textInsertionTarget)
+                                postInsertionWatcher.beginWatching(insertedText: textToInsert, target: textInsertionTarget, context: context)
                             } else {
                                 // The actual production path today (global-post fallback,
                                 // TextInserter.insert) never resolves a FocusedTextTarget at
@@ -2592,7 +2669,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                                 // for a post-insertion edit -- this carries none of the risk
                                 // that disabled the AX-targeted *insertion* path, since we
                                 // are not using this resolution to insert anything.
-                                Task { [weak self] in
+                                Task { [weak self, context] in
                                     guard let self else { return }
                                     // TextInserter.insert(_:) returns as soon as the
                                     // synthetic keyboard events are posted, not once
@@ -2608,7 +2685,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                                         let target = try await Task.detached(priority: .userInitiated) {
                                             try FocusedTextTargetResolver().captureTarget()
                                         }.value
-                                        self.postInsertionWatcher.beginWatching(insertedText: textToInsert, target: target)
+                                        self.postInsertionWatcher.beginWatching(insertedText: textToInsert, target: target, context: context)
                                     } catch {
                                         log("PostInsertionEditWatcher: post-insertion focus capture failed: \(error)")
                                     }

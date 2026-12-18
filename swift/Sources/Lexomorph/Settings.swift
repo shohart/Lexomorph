@@ -73,6 +73,7 @@ final class Settings: @unchecked Sendable {
     private static let keyTranscriptCorrectionsSyncFile = "transcript_corrections_sync_file"
     private static let keyDidMigrateTranscriptCorrectionsToSQLite = "did_migrate_transcript_corrections_to_sqlite_v1"
     private static let keyAutoLearnVocabularyEnabled = "auto_learn_vocabulary_enabled_v1"
+    private static let keyPersonalLearningEnabled = "personal_learning_enabled_v1"
     private static let keyAsrHotwordsEnabled = "asr_hotwords_enabled_v1"
     private static let keyAsrHotwordsStrength = "asr_hotwords_strength_v1"
     // Account sync of the vocabulary (spec vocabulary-hygiene-and-sync §4.1).
@@ -916,6 +917,14 @@ final class Settings: @unchecked Sendable {
             defaults.set(newValue, forKey: Self.keyAutoLearnVocabularyEnabled)
             if previous != newValue { recordSyncedPrefLocalChange("auto_learn_vocabulary") }
         }
+    }
+
+    /// Keep dictations on this Mac and let the speech model learn from their
+    /// corrections (PersonalLearning.swift). Off until the user turns it on;
+    /// off also means the original model is used. Per machine: never synced.
+    var personalLearningEnabled: Bool {
+        get { defaults.object(forKey: Self.keyPersonalLearningEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Self.keyPersonalLearningEnabled) }
     }
 
     /// Bias the speech model toward vocabulary terms (spec asr-hotwords §8).

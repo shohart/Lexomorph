@@ -1075,6 +1075,37 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         applyLiveSetting({ $0.autoLearnVocabularyEnabled = on }, updateDraft: { $0.autoLearnVocabularyEnabled = on })
     }
 
+    @objc func togglePersonalLearningSetting(_ sender: NSSwitch) {
+        let on = sender.state == .on
+        applyLiveSetting({ $0.personalLearningEnabled = on }, updateDraft: { $0.personalLearningEnabled = on })
+    }
+
+    @objc func runPersonalLearningNow(_ sender: NSButton) {
+        sender.isEnabled = false
+        DistributedNotificationCenter.default().postNotificationName(
+            LEARNING_RUN_NOW_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.refreshDetailContent(preserveScroll: true) }
+    }
+
+    @objc func deletePersonalLearningData(_ sender: NSButton) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = t("Удалить записи и личную модель?", "Delete recordings and the personal model?")
+        alert.informativeText = t("Записи голоса и всё выученное будут стёрты с этого Mac. Словарь не изменится.",
+                                  "Voice recordings and everything learned will be erased from this Mac. The vocabulary stays.")
+        alert.addButton(withTitle: t("Отмена", "Cancel"))
+        alert.addButton(withTitle: t("Удалить", "Delete"))
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            try LearningStore.deleteEverything()
+        } catch {
+            log("learning: cannot delete the data (\(error.localizedDescription))")
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            LEARNING_DATA_DELETED_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
+        refreshDetailContent(preserveScroll: true)
+    }
+
     @objc func toggleAsrHotwordsSetting(_ sender: NSSwitch) {
         let on = sender.state == .on
         applyLiveSetting({ $0.asrHotwordsEnabled = on }, updateDraft: { $0.asrHotwordsEnabled = on })

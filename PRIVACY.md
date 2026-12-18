@@ -21,6 +21,17 @@ see [docs/branding/MIGRATION_NOTES.md](docs/branding/MIGRATION_NOTES.md).
   and the final text. It stays on your computer. Delete it if you do not want it.
 - **Replacement dictionary and ASR terms** are stored locally
   (`corrections.sqlite` on macOS).
+- **Learning from your dictations (macOS, off by default).** If you turn it on in
+  Vocabulary & Learning, the audio and text of completed dictations are kept in
+  `~/Library/Application Support/Lexomorph/Learning` (at most 3 GB and 180
+  days, readable only by your account) and a personal copy of the speech
+  model's small layers is trained from them on your Mac. Nothing is uploaded or
+  synced. Nothing is recorded while a password field is active. A trained model
+  may remember words you dictated, so treat it as personal data too. Turning the
+  switch off stops recording and learning; "Delete All…" erases the recordings
+  and the personal model.
+- **Fixes for the corrector** you make right after insertion are kept in
+  `corrector-fixes.json` (macOS).
 - **Diagnostic logs** are in `~/Library/Logs/Lexomorph-*` (macOS). They are
   not guaranteed to be free of transcript text; do not paste logs publicly
   without reading them.

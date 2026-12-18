@@ -80,6 +80,8 @@ actor LLMPostprocessingCoordinator {
     /// The failure of the last correction/rewrite request, if any, so the
     /// bundled paths can tell a GPU fault from an ordinary failure.
     private var lastRequestFailure: LLMPostprocessError?
+    /// The corrector was asked at all (its model is there and its host is up).
+    private var correctionRan = false
 
     /// Host identity for the bundled correction model — the cache-key under
     /// which its LLMHostProcess lives. Models without a LoRA contribute an
@@ -145,17 +147,31 @@ actor LLMPostprocessingCoordinator {
     /// comment for why a second, parallel, hardcoded dictionary was
     /// tried and explicitly rejected here.
     func finalizedText(_ text: String, settings: Settings) async -> String {
+        await postprocessed(text, settings: settings).text
+    }
+
+    /// `finalizedText`, plus what the corrector alone made of the text.
+    func postprocessed(_ text: String, settings: Settings) async -> PostprocessedText {
         #if DEBUG
         finalizedTextInputsForTest.append(text)
         #endif
         // Settings saved in the other process apply here first; drop hosts
         // for models or stages that are no longer selected.
         await unloadHostsNoLongerNeeded(settings: settings)
-        guard !text.isEmpty else { return text }
+        guard !text.isEmpty else { return PostprocessedText(text: text) }
         var result = text
+        var corrected: String?, corrector: String?
         if settings.textPostprocessingMode == .correction {
             await onStageStarted?(.correcting)
+            lastRequestFailure = nil
+            correctionRan = false
             result = await correctedText(result, settings: settings)
+            result = CorrectorFixes.apply(CorrectorFixes.load(), input: text, output: result)
+            if correctionRan, lastRequestFailure == nil {
+                corrected = result
+                corrector = settings.llmEngineBackend == .bundledLocal
+                    ? settings.correctionBundledModel.rawValue : "custom:" + settings.llmCustomModelName
+            }
         }
         if settings.rewriteEnabled {
             await onStageStarted?(.rewriting)
@@ -165,7 +181,8 @@ actor LLMPostprocessingCoordinator {
             await onStageStarted?(.punctuating)
             result = await punctuation.restore(result, settings: settings)
         }
-        return result
+        return PostprocessedText(text: result, corrected: corrected, corrector: corrector,
+                                 rewritten: settings.rewriteEnabled)
     }
 
     func setHostLoadUI(stage: @escaping @Sendable @MainActor (String) -> Void,
@@ -623,6 +640,7 @@ actor LLMPostprocessingCoordinator {
             if correctedChunks.count == chunks.count { break }
         }
         guard !correctedChunks.isEmpty else { return text }
+        correctionRan = true
         let corrected = correctedChunks.joined(separator: " ")
         log("LLM postprocessing: applied correction (\(text.count) → \(corrected.count) chars, \(chunks.count) chunk(s), \(keptOriginal) unchanged)")
         return corrected

@@ -111,6 +111,7 @@ func withTimeout<T: Sendable>(seconds: TimeInterval, operation: @Sendable @escap
 
 actor TranscriptionWorker {
     private var engine: OnnxAsrEngine?
+    private var usesPersonalModel = false
     private(set) var loadedProfile: SpeechModelProfile?
     private(set) var ready = false
     /// model_id reported by the ONNX host for the loaded engine.
@@ -233,6 +234,39 @@ actor TranscriptionWorker {
         } else {
             modelDirectory = try await downloadOnnxModelIfNeeded(profile: profile, progressHandler: progressHandler)
         }
+        if usesPersonalModel, profile.onnxModelID == GIGAAM_V3_ONNX_MODEL_ID, modelDirectoryOverrideForLoad == nil,
+           PersonalModel.matches(PersonalModel.directory, base: modelDirectory) {
+            do {
+                let engine = try await startEngine(modelDirectory: PersonalModel.directory, profile: profile)
+                log("ASR: using the personal model")
+                return engine
+            } catch {
+                log("ASR: the personal model does not load (\(error.localizedDescription)); using the original one")
+            }
+        }
+        return try await startEngine(modelDirectory: modelDirectory, profile: profile)
+    }
+
+    /// Takes effect at the next load or `reload`.
+    func setUsesPersonalModel(_ on: Bool) { usesPersonalModel = on }
+
+    /// Loads the model files again, keeping the running engine until the new
+    /// one is ready. False while a transcription is running: try later.
+    func reload() async throws -> Bool {
+        guard let loadedProfile, engine != nil, !inFlight else { return false }
+        let fresh = try await loadOnnxEngine(profile: loadedProfile, progressHandler: nil)
+        guard !inFlight, engine != nil else {
+            await fresh.shutdown()
+            return false
+        }
+        let old = engine
+        engine = fresh
+        engineGeneration &+= 1
+        await old?.shutdown()
+        return true
+    }
+
+    private func startEngine(modelDirectory: URL, profile: SpeechModelProfile) async throws -> OnnxAsrEngine {
         let threadCount = Self.resolvedASRThreadCount()
         log("ASR threads: \(threadCount)")
         let engine = try await OnnxAsrEngine.launch(modelDirectory: modelDirectory, threadCount: threadCount,

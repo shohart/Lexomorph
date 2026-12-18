@@ -73,7 +73,7 @@ if [[ -d /Applications/Lexomorph.app ]]; then
         failed "designated requirement differs from the installed app's (permissions would reset)"
     fi
 fi
-for helper in LexomorphLLMHost LexomorphOnnxHost; do
+for helper in LexomorphLLMHost LexomorphOnnxHost LexomorphLearner; do
     [[ -x "$APP/Contents/Helpers/$helper" ]] && pass "helper $helper" || failed "helper $helper missing"
 done
 shader_count="$(find "$APP/Contents/Resources/llama-vulkan-shaders" -name '*.spv' 2>/dev/null | wc -l | tr -d ' ')"

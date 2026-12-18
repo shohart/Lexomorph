@@ -95,6 +95,11 @@ enum LexomorphSelfTest {
             // Writes the correction prompt as JSON to SD_LLM_PROMPT_DUMP, for
             // replaying texts against a running host; not part of `all`.
             return runSuite("llm-prompt-dump", dumpCorrectionPrompt)
+        case "personal-learning":
+            return runSuite("personal-learning", testPersonalLearning)
+        case "personal-learning-run":
+            // A full training run of several minutes; not part of `all`.
+            return runSuite("personal-learning-run", { try MainActor.assumeIsolated { try testPersonalLearningRun() } })
         case "dictation-trace":
             return runSuite("dictation-trace", testDictationTrace)
         case "hotword-window":
@@ -10792,6 +10797,11 @@ enum LexomorphSelfTest {
         }
         let (samples, rate) = try loadWavMonoFloat32(path: wavPath)
         try expect(rate, equals: UInt32(SAMPLE_RATE), "fixture sample rate")
+        if let personal = environment["LEXOMORPH_PERSONAL_MODEL_DIR"], let modelDirectory {
+            // The learner's output: the app takes it for a personal copy of this base model.
+            try expect(PersonalModel.matches(URL(fileURLWithPath: personal), base: modelDirectory), equals: true, "personal model matches its base")
+            try expect(PersonalModel.matches(modelDirectory, base: modelDirectory), equals: false, "the base is not a personal model")
+        }
         let worker = TranscriptionWorker(modelDirectoryOverride: modelDirectory)
         defer { _ = try? runParakeetEngineSynchronously { await worker.unload() } }
         try runParakeetEngineSynchronously { try await worker.load(profile: profile) }

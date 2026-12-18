@@ -125,6 +125,7 @@ struct ControlPanelSettingsDraft: Equatable {
     var checkForUpdates: Bool
     var llmUseGPU: Bool
     var autoLearnVocabularyEnabled: Bool
+    var personalLearningEnabled: Bool
     var asrHotwordsEnabled: Bool
     var asrHotwordsStrength: AsrHotwordsStrength
     var textPostprocessingMode: TextPostprocessingMode
@@ -186,6 +187,7 @@ struct ControlPanelSettingsDraft: Equatable {
         checkForUpdates = settings.checkForUpdates
         llmUseGPU = settings.llmUseGPU
         autoLearnVocabularyEnabled = settings.autoLearnVocabularyEnabled
+        personalLearningEnabled = settings.personalLearningEnabled
         asrHotwordsEnabled = settings.asrHotwordsEnabled
         asrHotwordsStrength = settings.asrHotwordsStrength
         textPostprocessingMode = settings.textPostprocessingMode

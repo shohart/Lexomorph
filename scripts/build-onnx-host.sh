@@ -4,6 +4,7 @@
 # build-test-app.sh (docs/specs/cross-platform-onnx-asr-spec.md §10):
 #
 #   Contents/Helpers/LexomorphOnnxHost          rpath @executable_path/../Frameworks
+#   Contents/Helpers/LexomorphLearner           same rpath; trains the personal model
 #   Contents/Frameworks/libonnxruntime.1.23.2.dylib
 #   Contents/Resources/onnx-asr/onnx-models.json   pinned model catalog
 #   Contents/Resources/onnx-asr/nemo128.onnx       bundled feature graph (Parakeet)
@@ -48,7 +49,7 @@ cmake -S "$RUNTIME_DIR" -B "$BUILD_DIR" "${generator[@]}" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 >/dev/null
-cmake --build "$BUILD_DIR" --target SuperDictateOnnxHost >/dev/null
+cmake --build "$BUILD_DIR" --target SuperDictateOnnxHost SuperDictateLearner >/dev/null
 HOST="$BUILD_DIR/SuperDictateOnnxHost"
 [[ -x "$HOST" ]] || fail "the CMake build did not produce $HOST"
 
@@ -57,7 +58,8 @@ DYLIB="$ORT_ROOT/lib/libonnxruntime.$ORT_VERSION.dylib"
 
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Frameworks" "$APP/Contents/Resources/onnx-asr"
 cp "$HOST" "$APP/Contents/Helpers/LexomorphOnnxHost"
-chmod 755 "$APP/Contents/Helpers/LexomorphOnnxHost"
+cp "$BUILD_DIR/SuperDictateLearner" "$APP/Contents/Helpers/LexomorphLearner"
+chmod 755 "$APP/Contents/Helpers/LexomorphOnnxHost" "$APP/Contents/Helpers/LexomorphLearner"
 cp "$DYLIB" "$APP/Contents/Frameworks/"
 chmod 644 "$APP/Contents/Frameworks/libonnxruntime.$ORT_VERSION.dylib"
 cp "$RUNTIME_DIR/catalog/onnx-models.json" "$APP/Contents/Resources/onnx-asr/onnx-models.json"
@@ -69,14 +71,16 @@ cp "$ORT_ROOT/ThirdPartyNotices.txt" "$APP/Contents/Resources/onnx-asr/ThirdPart
 cp "$ORT_ROOT/LICENSE" "$APP/Contents/Resources/onnx-asr/onnxruntime-LICENSE.txt"
 
 # Packaging checks (spec §10): no Homebrew/SDK paths, the bundle rpath only.
-staged_host="$APP/Contents/Helpers/LexomorphOnnxHost"
-if otool -L "$staged_host" | tail -n +2 | grep -Eq '/usr/local/|/opt/homebrew/|Cellar|third_party'; then
-    otool -L "$staged_host" >&2
-    fail "LexomorphOnnxHost links a non-system path"
-fi
-otool -L "$staged_host" | grep -q "@rpath/libonnxruntime.$ORT_VERSION.dylib" \
-    || fail "LexomorphOnnxHost does not load ONNX Runtime via @rpath"
-rpaths="$(otool -l "$staged_host" | awk '/LC_RPATH/ {getline; getline; print $2}')"
-[[ "$rpaths" == "@executable_path/../Frameworks" ]] \
-    || fail "unexpected LexomorphOnnxHost rpath(s): $rpaths"
+for name in LexomorphOnnxHost LexomorphLearner; do
+    staged_host="$APP/Contents/Helpers/$name"
+    if otool -L "$staged_host" | tail -n +2 | grep -Eq '/usr/local/|/opt/homebrew/|Cellar|third_party'; then
+        otool -L "$staged_host" >&2
+        fail "$name links a non-system path"
+    fi
+    otool -L "$staged_host" | grep -q "@rpath/libonnxruntime.$ORT_VERSION.dylib" \
+        || fail "$name does not load ONNX Runtime via @rpath"
+    rpaths="$(otool -l "$staged_host" | awk '/LC_RPATH/ {getline; getline; print $2}')"
+    [[ "$rpaths" == "@executable_path/../Frameworks" ]] \
+        || fail "unexpected $name rpath(s): $rpaths"
+done
 say "staged host, ONNX Runtime $ORT_VERSION and onnx-asr resources into $APP"

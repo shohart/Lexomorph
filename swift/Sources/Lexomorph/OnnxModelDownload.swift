@@ -261,7 +261,7 @@ private final class OnnxFileDownloadDelegate: NSObject, URLSessionDownloadDelega
     }
 }
 
-private func downloadOnnxFile(_ file: OnnxCatalogFile,
+func downloadOnnxFile(_ file: OnnxCatalogFile,
                               into directory: URL,
                               progress: @escaping @Sendable (Int64) -> Void) async throws {
     let destination = directory.appendingPathComponent(file.path, isDirectory: false)
