@@ -97,6 +97,8 @@ enum LexomorphSelfTest {
             return runSuite("llm-prompt-dump", dumpCorrectionPrompt)
         case "personal-learning":
             return runSuite("personal-learning", testPersonalLearning)
+        case "dev-version-order":
+            return runSuite("dev-version-order", testDevVersionOrder)
         case "personal-learning-run":
             // A full training run of several minutes; not part of `all`.
             return runSuite("personal-learning-run", { try MainActor.assumeIsolated { try testPersonalLearningRun() } })
@@ -6328,6 +6330,13 @@ enum LexomorphSelfTest {
         }
     }
 
+    private static func testDevVersionOrder() throws {
+        try expect(isNewer("1.0.4", than: "1.0.3"), equals: true, "a newer release")
+        try expect(isNewer("1.0.4", than: "1.0.3-learning"), equals: false, "a release is never offered over a test build")
+        try expect(isNewer("1.0.3-learning", than: "1.0.4"), equals: true, "a test build ranks above any release")
+        try expect(isNewer("1.0.4-dev", than: "1.0.3-dev"), equals: true, "test builds compare by number")
+    }
+
     private static func testUpdateCheckParsing() throws {
         let ok = HTTPURLResponse(url: GITHUB_RELEASES_API_URL,
                                  statusCode: 200,
@@ -6401,6 +6410,7 @@ enum LexomorphSelfTest {
             equals: .failure(.unexpectedResponse),
             "update parsing should reject oversized numeric version parts"
         )
+        try testDevVersionOrder()
         try expect(
             parseSemver("999999999999999999999999.2.3"),
             equals: [Int.max, 2, 3],

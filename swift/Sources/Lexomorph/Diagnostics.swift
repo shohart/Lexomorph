@@ -179,7 +179,13 @@ func parseSemver(_ s: String) -> [Int] {
     }
 }
 
+/// A test build carries a suffix («1.0.3-learning»). It ranks above every
+/// release, so a release is never offered over it; the user goes back to
+/// releases by installing one by hand.
+func isDevVersion(_ version: String) -> Bool { version.contains("-") }
+
 func isNewer(_ candidate: String, than current: String) -> Bool {
+    if isDevVersion(current) != isDevVersion(candidate) { return isDevVersion(candidate) }
     let a = parseSemver(candidate)
     let b = parseSemver(current)
     for i in 0..<max(a.count, b.count) {
