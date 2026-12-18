@@ -27,6 +27,15 @@ hard way:
   outlive the app. It watches its parent itself, but that is best-effort;
   this module also assigns it to a job object that kills it when the app's
   handle closes, which survives even a hard kill of the app.
+
+**Which build of the host.** The host ships as one build per instruction
+set (``engines\\llm-host\\<variant>\\``, see
+:data:`superdictate.hardware.LLM_HOST_VARIANTS`). :class:`LLMRuntimeSelector`
+picks the best one the CPU and OS can run, once per process, before any of
+them is started; the hardware probe, warm-up, correction and rewrite all
+start that one. Should it still die with ``STATUS_ILLEGAL_INSTRUCTION``, it
+is excluded for the rest of the session and the next compatible build is
+tried once; with none left, the stage keeps the dictated text.
 """
 
 from __future__ import annotations
@@ -42,9 +51,9 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
-from .. import paths
+from .. import hardware, paths
 from ..logging_setup import get as get_logger
 from .prompts import Message
 
@@ -134,7 +143,119 @@ def _opener_for(url: str, use_system_proxy: bool = True):
 
 
 class LLMHostError(Exception):
-    """The host could not be started, or did not become ready."""
+    """The host could not be started, or did not become ready.
+
+    ``isa_fault`` marks a host that died with ``STATUS_ILLEGAL_INSTRUCTION``:
+    its build has already been excluded, and the caller may try once more
+    with the next one.
+    """
+
+    def __init__(self, message: str = "", *, isa_fault: bool = False) -> None:
+        super().__init__(message)
+        self.isa_fault = isa_fault
+
+
+#: ``STATUS_ILLEGAL_INSTRUCTION``: the CPU met an instruction it does not have.
+STATUS_ILLEGAL_INSTRUCTION = 0xC000001D
+
+
+def is_illegal_instruction(returncode: Optional[int]) -> bool:
+    """Whether an exit code is ``0xC000001D`` (Python reports it unsigned on
+    Windows; a signed value is accepted too)."""
+    return returncode is not None and (int(returncode) & 0xFFFFFFFF) == STATUS_ILLEGAL_INSTRUCTION
+
+
+class LLMRuntimeSelector:
+    """Which build of the host this app process runs.
+
+    Chosen from the CPU's usable instruction sets the first time it is
+    asked, and kept: every later host start (the GPU probe, warm-up,
+    correction, rewrite) reuses it. A build that crashed with an illegal
+    instruction is excluded for the session -- never relaunched on the next
+    dictation -- and the next compatible build takes its place. Settings
+    saves do not reset this; only a new app process does.
+    """
+
+    def __init__(self,
+                 capabilities: Optional[Callable[[], "hardware.CpuCapabilities"]] = None,
+                 exists: Callable[[str], bool] = os.path.isfile) -> None:
+        self._capabilities = capabilities or hardware.cpu_capabilities
+        self._exists = exists
+        self._lock = threading.Lock()
+        self._failed: dict[str, str] = {}
+        self._selected: Optional[hardware.RuntimeVariant] = None
+        self._resolved = False
+
+    def installed(self) -> tuple:
+        """The host builds on disk, compatible or not."""
+        return hardware.llm_host_variants_installed(self._exists)
+
+    def current(self) -> Optional["hardware.RuntimeVariant"]:
+        """The build to start, or ``None`` when no installed build can run."""
+        with self._lock:
+            if not self._resolved:
+                self._resolve_locked(initial=True)
+            return self._selected
+
+    def _resolve_locked(self, *, initial: bool) -> None:
+        caps = self._capabilities()
+        installed = self.installed()
+        self._selected = hardware.select_variant(
+            caps, installed, exists=self._exists, excluded=frozenset(self._failed))
+        self._resolved = True
+        if self._selected is not None:
+            if initial:
+                log.info("llm: cpu_variant=%s (bundled: %s)", self._selected.id,
+                         ",".join(variant.id for variant in installed))
+        elif installed:
+            log.warning("llm: no bundled host build can run on this CPU (bundled: %s; "
+                        "usable: %s); local post-processing is off, dictation is not",
+                        ",".join(variant.id for variant in installed),
+                        ",".join(sorted(caps.usable)))
+
+    def mark_failed(self, variant_id: str, reason: str) -> Optional["hardware.RuntimeVariant"]:
+        """Exclude a build for the rest of the session; returns its successor."""
+        with self._lock:
+            if variant_id in self._failed:
+                return self._selected
+            self._failed[variant_id] = reason
+            self._resolve_locked(initial=False)
+            following = self._selected
+        if following is not None:
+            log.warning("llm: cpu_variant=%s failed (%s); falling back to cpu_variant=%s",
+                        variant_id, reason, following.id)
+        else:
+            log.warning("llm: cpu_variant=%s failed (%s); no compatible build left, "
+                        "local post-processing is off for this session", variant_id, reason)
+        return following
+
+    def unavailable_reason(self) -> str:
+        installed = self.installed()
+        if not installed:
+            return "no local LLM host in this build"
+        if self._failed:
+            return "every compatible host build failed in this session"
+        return "no bundled host build matches this CPU's instruction set"
+
+    @property
+    def failed(self) -> dict:
+        with self._lock:
+            return dict(self._failed)
+
+
+_RUNTIME = LLMRuntimeSelector()
+
+
+def runtime() -> LLMRuntimeSelector:
+    """The process-wide selector."""
+    return _RUNTIME
+
+
+def set_runtime(selector: LLMRuntimeSelector) -> LLMRuntimeSelector:
+    """Replace the process-wide selector (self-tests); returns the old one."""
+    global _RUNTIME
+    previous, _RUNTIME = _RUNTIME, selector
+    return previous
 
 
 def _free_loopback_port() -> int:
@@ -154,23 +275,40 @@ def llama_server_executable() -> "os.PathLike[str]":
     return paths.resource_path("engines", "llama", "llama-server.exe")
 
 
-def own_host_executable() -> "os.PathLike[str]":
-    """The hand-written host shared with macOS (tools/build-engines.ps1)."""
-    return paths.resource_path("engines", "lexomorph-llm-host.exe")
+def own_host_executable() -> Optional[str]:
+    """The build of the hand-written host shared with macOS
+    (tools/build-engines.ps1) that this CPU runs, or ``None``."""
+    variant = _RUNTIME.current()
+    return variant.path() if variant is not None else None
 
 
-def host_executable() -> "os.PathLike[str]":
-    """Where the bundled host binary lives.
+def host_executable() -> Optional[str]:
+    """Where the bundled host binary lives, or ``None`` when none can run.
 
     Our own host first: it keeps a snapshot of the shared prompt prefix (the
     correction system prompt and its examples, ~276 of ~295 tokens) and
     decodes only the sentence, on the CPU and the GPU alike. llama-server
-    (tools/fetch-llama.ps1) is the fallback when a build carries only it.
+    (tools/fetch-llama.ps1) is the fallback only when a build carries no
+    host of our own at all; it is not a step of the instruction-set
+    fallback (its own CPU dispatch is upstream's).
     """
     own = own_host_executable()
-    if os.path.isfile(own):
+    if own is not None:
         return own
-    return llama_server_executable()
+    if _RUNTIME.installed():
+        return None
+    return str(llama_server_executable())
+
+
+def host_variant_id(executable: Optional[str]) -> str:
+    """The variant id an executable path belongs to (for logs and failures)."""
+    if executable is None:
+        return ""
+    for variant in hardware.LLM_HOST_VARIANTS:
+        if os.path.normcase(os.path.abspath(variant.path())) == \
+                os.path.normcase(os.path.abspath(str(executable))):
+            return variant.id
+    return os.path.basename(str(executable))
 
 
 #: Threads for the CPU path of our host. llama.cpp's own threadpool (this
@@ -196,9 +334,10 @@ def llm_thread_count(physical_cores: Optional[int] = None) -> int:
 
 
 def bundled_host_available() -> bool:
-    """Whether this build ships a local host at all. Without one,
+    """Whether this build ships a local host this CPU can run. Without one,
     post-processing runs through a user-supplied OpenAI-compatible endpoint."""
-    return os.path.isfile(host_executable())
+    executable = host_executable()
+    return executable is not None and os.path.isfile(executable)
 
 
 def host_command(executable: str, spec: "HostSpec", port: int) -> tuple[list[str], Optional[str],
@@ -240,7 +379,10 @@ def host_command(executable: str, spec: "HostSpec", port: int) -> tuple[list[str
             argv += ["--lora", spec.lora_path, "--lora-scale", str(spec.lora_scale)]
         if spec.chat_template_path:
             argv += ["--chat-template-file", spec.chat_template_path]
-        env = {"GGML_VK_DISABLE_COOPMAT": "1"} if spec.gpu_layers > 0 else {}
+        # On the CPU the Vulkan backend is not even initialized: the host
+        # never touches the GPU driver (or a missing vulkan-1.dll) then.
+        env = {"GGML_VK_DISABLE_COOPMAT": "1"} if spec.gpu_layers > 0 \
+            else {"GGML_DISABLE_VULKAN": "1"}
         return argv, None, env
 
     argv = [str(executable),
@@ -310,6 +452,8 @@ class LLMHostProcess:
         self.spec = spec
         self._process: Optional[subprocess.Popen] = None
         self._port = 0
+        #: Which build of the host this process runs (hardware.RuntimeVariant.id).
+        self.variant_id = ""
 
     @property
     def is_running(self) -> bool:
@@ -327,8 +471,11 @@ class LLMHostProcess:
         is: the pipeline falls back to the uncorrected text).
         """
         executable = host_executable()
+        if executable is None:
+            raise LLMHostError(_RUNTIME.unavailable_reason())
         if not os.path.exists(executable):
             raise LLMHostError(f"host binary not found: {executable}")
+        self.variant_id = host_variant_id(executable)
 
         self._port = _free_loopback_port()
         argv, cwd, extra_env = host_command(str(executable), self.spec, self._port)
@@ -364,12 +511,19 @@ class LLMHostProcess:
         deadline = started + timeout
         while time.monotonic() < deadline:
             if self._process.poll() is not None:
+                code = self._process.returncode
+                if is_illegal_instruction(code):
+                    _RUNTIME.mark_failed(self.variant_id, "illegal instruction 0xC000001D at start")
+                    raise LLMHostError(
+                        f"host build {self.variant_id} hit an illegal instruction",
+                        isa_fault=True)
                 raise LLMHostError(
-                    f"host exited before becoming ready (code {self._process.returncode})")
+                    f"host exited before becoming ready (code {_exit_code_text(code)})")
             if self._health_ok():
-                log.info("LLM host ready in %.1fs on port %d (%s)",
-                         time.monotonic() - started, self._port,
-                         os.path.basename(self.spec.model_path))
+                log.info("llm: host_ready model=%s cpu_variant=%s device=%s in %.1fs (port %d)",
+                         os.path.basename(self.spec.model_path), self.variant_id,
+                         "gpu" if self.spec.gpu_layers > 0 else "cpu",
+                         time.monotonic() - started, self._port)
                 return
             time.sleep(0.25)
         self.stop()
@@ -401,8 +555,33 @@ class LLMHostProcess:
         llama-server would otherwise sample at its default of 0.8, which
         makes the corrector answer differently to the same sentence.
         """
-        return chat_completion(self.base_url, messages,
-                               max_tokens=max_tokens, temperature=temperature)
+        try:
+            return chat_completion(self.base_url, messages,
+                                   max_tokens=max_tokens, temperature=temperature)
+        except LLMHostError as exc:
+            if self._died_of_illegal_instruction():
+                _RUNTIME.mark_failed(self.variant_id, "illegal instruction 0xC000001D in a request")
+                raise LLMHostError(
+                    f"host build {self.variant_id} hit an illegal instruction",
+                    isa_fault=True) from exc
+            raise
+
+    def _died_of_illegal_instruction(self) -> bool:
+        """After a failed request: did the process die of an illegal instruction?
+
+        A crash mid-request reaches the client as a reset connection a moment
+        before the process is reaped, so it gets a short grace period.
+        """
+        process = self._process
+        if process is None:
+            return False
+        try:
+            code = process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return False
+        except Exception:
+            return False
+        return is_illegal_instruction(code)
 
 
 def chat_completions_url(base_url: str) -> str:
@@ -495,7 +674,15 @@ class LLMHostPool:
                 log.warning("LLM host for %s died; restarting", spec.identity)
                 existing.stop()
             host = LLMHostProcess(spec)
-            host.start()
+            try:
+                host.start()
+            except LLMHostError as exc:
+                # Once, and only onto a different build: the failed one is
+                # already excluded, so this cannot relaunch it.
+                if not exc.isa_fault or _RUNTIME.current() is None:
+                    raise
+                host = LLMHostProcess(spec)
+                host.start()
             self._hosts[spec.identity] = host
             return host
 
@@ -511,6 +698,13 @@ class LLMHostPool:
             for host in self._hosts.values():
                 host.stop()
             self._hosts.clear()
+
+
+def _exit_code_text(code: Optional[int]) -> str:
+    if code is None:
+        return "none"
+    code = int(code)
+    return f"0x{code & 0xFFFFFFFF:08X}" if code < 0 or code > 0xFFFF else str(code)
 
 
 # -- orphan prevention -----------------------------------------------

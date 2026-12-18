@@ -645,8 +645,34 @@ static bool vulkan_shaders_present() {
     return probe.good();
 }
 
+// Windows links vulkan-1.dll as a delay-loaded import
+// (windows/native/engines/CMakeLists.txt), so the host also starts on a PC
+// whose GPU driver ships no Vulkan loader -- common on older integrated
+// graphics. A delay-load that fails raises a structured exception the
+// Vulkan backend's C++ catch blocks never see, so the loader is looked for
+// here, before anything can call into it, and without one the Vulkan
+// backend is switched off (ggml-backend-reg.cpp reads GGML_DISABLE_VULKAN)
+// and the host runs on the CPU.
+static bool vulkan_loader_present() {
+#if defined(_WIN32) && defined(GGML_USE_VULKAN)
+    if (std::getenv("GGML_DISABLE_VULKAN") != nullptr) {
+        return false;
+    }
+    HMODULE loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (loader == nullptr) {
+        _putenv_s("GGML_DISABLE_VULKAN", "1");
+        std::fprintf(stderr, "superdictate-llm-host: no Vulkan loader (vulkan-1.dll); "
+                             "the Vulkan backend is off, running on the CPU\n");
+        return false;
+    }
+    // Kept loaded: the delay-load helper resolves the same module by name.
+#endif
+    return true;
+}
+
 int main(int argc, char ** argv) {
     configure_vulkan_shader_dir();
+    const bool vulkan_loader = vulkan_loader_present();
     if (argc == 2 && std::string(argv[1]) == "--list-devices") {
         return list_gpu_devices();
     }
@@ -661,6 +687,9 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
+    if (cfg.n_gpu_layers != 0 && !vulkan_loader) {
+        cfg.n_gpu_layers = 0;
+    }
     if (cfg.n_gpu_layers != 0) {
         if (vulkan_shaders_present()) {
             std::fprintf(stderr, "superdictate-llm-host: vulkan shaders: %s\n", ggml_vk_shaders_directory());

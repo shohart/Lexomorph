@@ -110,6 +110,11 @@ Source: "..\dist\Lexomorph\*"; DestDir: "{app}"; \
 Type: files; Name: "{autodesktop}\{#OldName}.lnk"
 Type: files; Name: "{userdesktop}\{#OldName}.lnk"
 Type: files; Name: "{autodesktop}\D1CT.lnk"
+; Before 1.0.4 the LLM host was one /arch:AVX2 build here; it now lives in
+; engines\llm-host\<variant>\ and the old file is never started again.
+; (PyInstaller 6 puts data files under _internal\.)
+Type: files; Name: "{app}\_internal\engines\lexomorph-llm-host.exe"
+Type: files; Name: "{app}\engines\lexomorph-llm-host.exe"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; \

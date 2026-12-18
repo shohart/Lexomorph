@@ -1,0 +1,4 @@
+# Build-time dependencies for the Windows app and installer.
+# Runtime dependencies remain in requirements.txt.
+-r requirements.txt
+pyinstaller==6.22.3

@@ -1269,6 +1269,7 @@ def test_llm_backend_without_bundled_host() -> None:
     started, fallbacks = [], []
     pp = LLMPostprocessor()
     pp.gpu_layers = 99
+    pp.gpu_available = lambda: True  # a Vulkan device, as the probe would report
     pp.on_gpu_fallback = fallbacks.append
     pp._pool.get = lambda spec: started.append(spec.gpu_layers) or FakeHost(spec)
     with mock.patch("superdictate.llm.pipeline.is_present", return_value=True):
@@ -1285,6 +1286,7 @@ def test_llm_backend_without_bundled_host() -> None:
     pp.shutdown()
     pp = LLMPostprocessor()
     pp.gpu_layers = 99
+    pp.gpu_available = lambda: True  # a Vulkan device, as the probe would report
     started.clear()
     pp._pool.get = lambda spec: started.append(spec.gpu_layers) or FakeHost(spec)
     pp._pool_has = lambda spec: spec.gpu_layers in started
@@ -1341,7 +1343,8 @@ def test_llm_backend_without_bundled_host() -> None:
     _check("our host on the GPU: no cooperative-matrix shaders either",
            own_env.get("GGML_VK_DISABLE_COOPMAT"), "1")
     _, _, own_cpu_env = host_command(r"C:\x\engines\lexomorph-llm-host.exe", cpu, 5000)
-    _check("our host on the CPU: no Vulkan environment", own_cpu_env, {})
+    _check("our host on the CPU: the Vulkan backend is not even initialized",
+           own_cpu_env, {"GGML_DISABLE_VULKAN": "1"})
     _check("threads: a 14-core hybrid laptop leaves cores free (8, not 14)",
            llm_thread_count(14), LLM_MAX_THREADS)
     _check("threads: a 4-core machine still gets two", llm_thread_count(4), 2)

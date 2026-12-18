@@ -16,6 +16,13 @@ an inference that throws — each leaves :attr:`SileroVad.is_available` false
 and the callers fall back to their own heuristics. A dictation must never
 be blocked by a component whose entire job is to make a cut point slightly
 better.
+
+The DLL runs inside the app process, so an instruction the CPU lacks would
+take the whole app down, not just the VAD. It is therefore chosen by
+instruction set *before* it is loaded (:data:`VAD_VARIANTS`): the AVX2
+build where the CPU and OS can run it, the plain x86-64 build otherwise,
+and none at all -- mel energy, decided once per session -- when neither
+fits.
 """
 
 from __future__ import annotations
@@ -107,6 +114,40 @@ def ensure_model() -> bool:
 
 def _engine_directory() -> str:
     return str(paths.resource_path("engines"))
+
+
+def _vad_variants():
+    from .hardware import AVX2_FEATURES, BASELINE_FEATURES, RuntimeVariant
+
+    return (
+        # /arch:AVX2, the build every release so far shipped.
+        RuntimeVariant("avx2", 30, AVX2_FEATURES, ("engines", "silero-vad.dll")),
+        # The same sources without /arch, for any x86-64 CPU; ~1 MB model,
+        # milliseconds per dictation either way.
+        RuntimeVariant("baseline", 10, BASELINE_FEATURES,
+                       ("engines", "silero-vad-x64.dll")),
+    )
+
+
+#: The Silero VAD builds, by instruction set (windows/native/engines).
+VAD_VARIANTS = _vad_variants()
+
+
+def select_vad_library(caps=None, exists=os.path.isfile) -> str:
+    """The VAD DLL this CPU can run. Raises OSError when there is none --
+    the caller then stays on mel energy and never tries again."""
+    from . import hardware
+
+    caps = caps if caps is not None else hardware.cpu_capabilities()
+    variant = hardware.select_variant(caps, VAD_VARIANTS, exists=exists)
+    if variant is None:
+        present = [v.id for v in VAD_VARIANTS if exists(v.path())]
+        if not present:
+            raise OSError(f"not found: {os.path.join(_engine_directory(), 'silero-vad.dll')}")
+        raise OSError(f"no Silero VAD build for this CPU's instruction set (bundled: "
+                      f"{','.join(present)})")
+    log.info("vad: cpu_variant=%s", variant.id)
+    return variant.path()
 
 
 class SileroVad:
@@ -209,14 +250,12 @@ class SileroVad:
 
 
 def _load_library():
-    """Open silero-vad.dll from the engines directory.
+    """Open the Silero VAD build this CPU can run, from the engines directory.
 
     It is self-contained (ggml is linked in, CPU only), so nothing else has
     to be made loadable.
     """
-    dll = os.path.join(_engine_directory(), "silero-vad.dll")
-    if not os.path.exists(dll):
-        raise OSError(f"not found: {dll}")
+    dll = select_vad_library()
     library = ctypes.CDLL(dll)
 
     library.whisper_vad_default_context_params.restype = _VadContextParams

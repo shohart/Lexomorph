@@ -30,6 +30,11 @@ if (-not (Test-Path $python)) {
     throw "Virtual environment not found. Create it with: python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt"
 }
 
+$hasPyInstaller = & $python -c "import importlib.util; print(int(importlib.util.find_spec('PyInstaller') is not None))"
+if ($LASTEXITCODE -ne 0 -or $hasPyInstaller.Trim() -ne "1") {
+    throw "PyInstaller is required for packaging. Install it with: python -m pip install -r requirements-build.txt"
+}
+
 if ($Clean) {
     Write-Host "Cleaning build/ and dist/..." -ForegroundColor Cyan
     Remove-Item build, dist -Recurse -Force -ErrorAction SilentlyContinue

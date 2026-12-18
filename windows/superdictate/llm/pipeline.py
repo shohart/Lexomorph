@@ -129,6 +129,12 @@ CANARY_SYSTEM = "Повтори текст пользователя дослов
 CANARY_TEXT = "Мама мыла раму."
 
 
+def _vulkan_gpu_available() -> bool:
+    from .. import hardware
+
+    return hardware.current().vulkan_gpu_available
+
+
 def _letters(text: str) -> str:
     return "".join(ch for ch in text.lower().replace("ё", "е") if ch.isalpha())
 
@@ -171,6 +177,11 @@ class LLMPostprocessor:
         #: has come out fastest on the CPU while this is several times
         #: faster on the GPU.
         self.gpu_layers = 99
+        #: Whether a Vulkan GPU can actually run the model here: the hardware
+        #: probe's device list from the selected host build (shader files on
+        #: disk are not proof). GPU requested without one runs on the CPU.
+        self.gpu_available: Callable[[], bool] = _vulkan_gpu_available
+        self._logged_backend: Optional[tuple] = None
 
     # -- public API --------------------------------------------------
 
@@ -387,7 +398,8 @@ class LLMPostprocessor:
         return content
 
     def _bundled_completion(self, model: BundledLLMModel,
-                            messages: list[Message], max_tokens: int) -> str:
+                            messages: list[Message], max_tokens: int,
+                            *, isa_retry: bool = True) -> str:
         model_profile = profile(model)
         # Checked before the host is spawned, so a missing model reads as
         # "the weights are not here" rather than as a host that would not
@@ -398,7 +410,7 @@ class LLMPostprocessor:
             self._report_missing(model)
             raise LLMHostError(
                 f"model not downloaded: {model_profile.pin.filename}")
-        on_gpu = self.gpu_layers > 0 and model not in self._cpu_only
+        on_gpu = self._effective_gpu(model)
         spec = HostSpec(
             model_path=model_profile.model_path,
             lora_path=model_profile.lora_path,
@@ -415,16 +427,52 @@ class LLMPostprocessor:
         finally:
             if cold and self.on_load_finished is not None:
                 self._notify(self.on_load_finished)
-        if cold and on_gpu and not self._gpu_answers_sanely(host):
-            return self._fall_back_to_cpu(model, spec, messages, max_tokens,
-                                          "failed the canary")
         try:
+            if cold and on_gpu and not self._gpu_answers_sanely(host):
+                return self._fall_back_to_cpu(model, spec, messages, max_tokens,
+                                              "failed the canary")
             return host.complete(messages, max_tokens=max_tokens)
         except LLMHostError as exc:
+            if exc.isa_fault:
+                # The crashed build is already excluded for the session; one
+                # more try runs the next compatible one, if there is one.
+                self._pool.discard(spec)
+                if not isa_retry:
+                    raise
+                return self._bundled_completion(model, messages, max_tokens, isa_retry=False)
             if not on_gpu or "non-finite" not in str(exc):
                 raise
         return self._fall_back_to_cpu(model, spec, messages, max_tokens,
                                       "produced NaN logits")
+
+    def _effective_gpu(self, model: BundledLLMModel) -> bool:
+        """Whether this model's host runs on the GPU: the user asked for it,
+        the model has not fallen back to the CPU, and a Vulkan device exists.
+        Logs requested/effective whenever that pair changes."""
+        requested = self.gpu_layers > 0
+        reason = ""
+        if not requested:
+            effective = False
+        elif model in self._cpu_only:
+            effective, reason = False, "gpu fallback"
+        else:
+            try:
+                effective = bool(self.gpu_available())
+            except Exception:
+                effective = False
+            if not effective:
+                reason = "no Vulkan device"
+        pair = (requested, effective)
+        if pair != self._logged_backend:
+            self._logged_backend = pair
+            from .host import runtime
+
+            variant = runtime().current()
+            log.info("llm: cpu_variant=%s requested=%s effective=%s%s",
+                     variant.id if variant is not None else "none",
+                     "gpu" if requested else "cpu", "gpu" if effective else "cpu",
+                     f" ({reason})" if reason else "")
+        return effective
 
     def _gpu_answers_sanely(self, host) -> bool:
         """The canary, once per cold GPU host: repeat a short sentence.
@@ -439,6 +487,8 @@ class LLMPostprocessor:
             answer = host.complete([Message(Role.SYSTEM, CANARY_SYSTEM),
                                     Message(Role.USER, CANARY_TEXT)], max_tokens=16)
         except LLMHostError as exc:
+            if exc.isa_fault:
+                raise  # a CPU-build fault, not a GPU one: retried by the caller
             # Only NaN says anything about the GPU; anything else is for the
             # real request to run into and report.
             return "non-finite" not in str(exc)

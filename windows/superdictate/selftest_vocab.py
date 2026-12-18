@@ -2182,6 +2182,46 @@ def test_instant_start_5sec_default_migration() -> None:
            Settings(legacy_always).instant_start_mode, "always")
 
 
+def test_hardware_isa_dispatch() -> None:
+    """CPU/OS feature decoding and profile selection (Windows native LLM)."""
+    from . import hardware
+
+    ivy = hardware.CpuCapabilities(
+        features=frozenset({"sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "avx", "f16c"}),
+        os_avx=True, source="test")
+    variant = hardware.select_variant(ivy, hardware.LLM_HOST_VARIANTS, exists=lambda _path: True)
+    _check("ISA: Ivy Bridge selects AVX, not AVX2", variant.id if variant else None, "avx")
+
+    no_ymm = hardware.CpuCapabilities(
+        features=frozenset({"sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "avx"}),
+        os_avx=False, source="test")
+    variant = hardware.select_variant(no_ymm, hardware.LLM_HOST_VARIANTS, exists=lambda _path: True)
+    _check("ISA: AVX without OS YMM state selects baseline", variant.id if variant else None, "baseline")
+
+    avx2_without_bmi = hardware.CpuCapabilities(
+        features=frozenset({"sse2", "sse3", "ssse3", "sse4_1", "sse4_2", "popcnt", "avx", "avx2",
+                            "fma", "f16c", "lzcnt", "movbe"}),
+        os_avx=True, source="test")
+    variant = hardware.select_variant(avx2_without_bmi, hardware.LLM_HOST_VARIANTS,
+                                       exists=lambda _path: True)
+    _check("ISA: AVX2 missing required BMI selects AVX", variant.id if variant else None, "avx")
+
+    called = []
+    registers = {
+        (0, 0): (7, 0, 0, 0), (0x80000000, 0): (0x80000000, 0, 0, 0),
+        (1, 0): (0, 0, 1 << 26 | 1 << 27 | 1 << 28, 0),
+        (7, 0): (0, 0, 0, 0),
+    }
+    caps = hardware.decode_cpu_capabilities(
+        lambda leaf, subleaf: registers.get((leaf, subleaf), (0, 0, 0, 0)),
+        lambda index: called.append(index) or 0)
+    _check("ISA: XGETBV only called after OSXSAVE", called, [0])
+    _check("ISA: OS without YMM state cannot use AVX", caps.has("avx"), False)
+
+    _check("ISA: no compatible installed host", hardware.select_variant(
+        no_ymm, hardware.LLM_HOST_VARIANTS, exists=lambda _path: False), None)
+
+
 TESTS = [
     test_custom_hotwords_store,
     test_custom_hotwords_window,
@@ -2205,6 +2245,7 @@ TESTS = [
     test_style_hotkeys_state_machine,
     test_rewrite_style_activation,
     test_hardware_capabilities,
+    test_hardware_isa_dispatch,
     test_extended_vocabulary_audit,
     test_extended_account_sync,
     test_recording_flow_drains_before_halt,

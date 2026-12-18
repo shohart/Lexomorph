@@ -330,6 +330,8 @@ Mac clients do not see them). How to build and publish a release:
 
 ### Building the installer
 
+Before building, install the pinned build-time packager in the same virtual environment with `pip install -r requirements-build.txt`.
+
 ```powershell
 .\build.ps1                          # self-tests, speech host, Silero VAD, LLM host, PyInstaller
 ISCC.exe installer\Lexomorph.iss     # -> dist\Lexomorph-Setup-X.Y.Z.exe
