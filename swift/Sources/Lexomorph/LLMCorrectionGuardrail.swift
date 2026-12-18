@@ -167,9 +167,27 @@ enum LLMCorrectionGuardrail {
     /// dictation's. A single sentence longer than the limit is cut at the
     /// last space before it. Joining the pieces with " " restores the text
     /// up to whitespace runs.
-    static func correctionChunks(_ text: String, maxCharacters: Int = 500) -> [String] {
+    ///
+    /// A piece is closed by the first sentence end at or past `closeAt`
+    /// characters, so a piece never depends on the text after it. That lets
+    /// finished sentences be corrected while the user is still speaking
+    /// (`closedCorrectionChunks`) and reused as they are after release.
+    /// 150 was measured on real dictations with YandexGPT: it lost fewer
+    /// words than 500, and than one request per sentence.
+    static func correctionChunks(_ text: String, maxCharacters: Int = 500, closeAt: Int = 150) -> [String] {
+        splitForCorrection(text, maxCharacters: maxCharacters, closeAt: closeAt).chunks
+    }
+
+    /// The pieces of a dictation still being spoken that later text cannot
+    /// change: `correctionChunks` without a last piece that is still open.
+    static func closedCorrectionChunks(_ text: String, maxCharacters: Int = 500, closeAt: Int = 150) -> [String] {
+        let split = splitForCorrection(text, maxCharacters: maxCharacters, closeAt: closeAt)
+        return split.lastIsOpen ? Array(split.chunks.dropLast()) : split.chunks
+    }
+
+    private static func splitForCorrection(_ text: String, maxCharacters: Int,
+                                           closeAt: Int) -> (chunks: [String], lastIsOpen: Bool) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > maxCharacters else { return trimmed.isEmpty ? [] : [trimmed] }
 
         var sentences: [String] = []
         var sentence = ""
@@ -207,9 +225,11 @@ enum LLMCorrectionGuardrail {
                 flush()
                 current = piece
             }
+            if current.count >= closeAt { flush() }
         }
+        let lastIsOpen = !current.isEmpty
         flush()
-        return chunks.filter { !$0.isEmpty }
+        return (chunks.filter { !$0.isEmpty }, lastIsOpen)
     }
 
     // MARK: - Word-level faithfulness

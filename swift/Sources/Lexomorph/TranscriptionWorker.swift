@@ -604,7 +604,7 @@ private func sileroVadModelPath() -> String {
 /// Synchronous on purpose: `SileroVadEngine` is created at most once here,
 /// used for every seam of this dictation, and torn down by the `defer`
 /// before returning or throwing.
-private func assembleOverlapWindows(
+func assembleOverlapWindows(
     windows: [AudioWindow],
     perWindowWords: [[TranscribedWord]],
     fullSamples: [Float]

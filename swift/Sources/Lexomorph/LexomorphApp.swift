@@ -890,14 +890,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                 )
                 let completedAt = ProcessInfo.processInfo.systemUptime
                 let timing = transcription.timing(totalSeconds: completedAt - requestedAt)
-                let processed = processedDictationText(rawTranscript: transcription.text,
-                                                       corrections: settings.transcriptCorrections,
-                                                       removeFillerWords: settings.removeFillerWords,
-                                                       removeFinalPeriod: settings.removeFinalPeriod,
-                                                       normalizeNumbersToDigits: settings.normalizeNumbersToDigits,
-                                                       language: settings.dictationLanguage,
-                                                       enabledFillerPresetKeys: settings.enabledFillerPresetKeys,
-                                                       customFillerWords: settings.enabledCustomFillerWords)
+                let processed = processedDictationText(rawTranscript: transcription.text, settings: settings)
                 let finalText = await llmPostprocessing.finalizedText(processed.text, settings: settings)
                 if !finalText.isEmpty {
                     addToHistory(
@@ -2505,14 +2498,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                 )
                 if !isTerminating {
                     let postprocessingStartedAt = ProcessInfo.processInfo.systemUptime
-                    let processed = processedDictationText(rawTranscript: transcription.text,
-                                                           corrections: settings.transcriptCorrections,
-                                                           removeFillerWords: settings.removeFillerWords,
-                                                       removeFinalPeriod: settings.removeFinalPeriod,
-                                                           normalizeNumbersToDigits: settings.normalizeNumbersToDigits,
-                                                           language: settings.dictationLanguage,
-                                                           enabledFillerPresetKeys: settings.enabledFillerPresetKeys,
-                                                           customFillerWords: settings.enabledCustomFillerWords)
+                    let processed = processedDictationText(rawTranscript: transcription.text, settings: settings)
                     let postprocessingCompletedAt = ProcessInfo.processInfo.systemUptime
                     if processed.appliedCorrectionCount > 0 {
                         log("transcript corrections applied: \(processed.appliedCorrectionCount)")
@@ -2814,14 +2800,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                 let completedAt = ProcessInfo.processInfo.systemUptime
                 let timing = transcription.timing(totalSeconds: completedAt - requestedAt)
                 if !isTerminating {
-                    let processed = processedDictationText(rawTranscript: transcription.text,
-                                                           corrections: settings.transcriptCorrections,
-                                                           removeFillerWords: settings.removeFillerWords,
-                                                       removeFinalPeriod: settings.removeFinalPeriod,
-                                                           normalizeNumbersToDigits: settings.normalizeNumbersToDigits,
-                                                           language: settings.dictationLanguage,
-                                                           enabledFillerPresetKeys: settings.enabledFillerPresetKeys,
-                                                           customFillerWords: settings.enabledCustomFillerWords)
+                    let processed = processedDictationText(rawTranscript: transcription.text, settings: settings)
                     showCorrectingHUD()
                     let finalText = await llmPostprocessing.finalizedText(processed.text, settings: settings)
                     if !finalText.isEmpty {
@@ -2884,9 +2863,19 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     private func startSpeculativeTranscription() {
         discardSpeculativeTranscription(takeSpeculativeTranscription())
         guard let generation = audio.activeRecordingGeneration else { return }
-        speculativeTranscription = Task { [audio, asr, settings] in
+        speculativeTranscription = Task { [audio, asr, settings, llmPostprocessing] in
             await asr.setHotwords(settings.asrHotwordsConfiguration)
-            return await IncrementalOverlapTranscriber.forRecording(audio: audio, generation: generation, worker: asr)
+            // Finished sentences are corrected while the user is speaking.
+            let session = await llmPostprocessing.beginPrecorrection(settings: settings)
+            var onDraft: IncrementalOverlapTranscriber.Draft?
+            if let session {
+                onDraft = { raw in
+                    let text = processedDictationText(rawTranscript: raw, settings: settings, isDraft: true).text
+                    await llmPostprocessing.precorrect(text, session: session)
+                }
+            }
+            return await IncrementalOverlapTranscriber.forRecording(audio: audio, generation: generation, worker: asr,
+                                                                    onDraft: onDraft)
         }
     }
 

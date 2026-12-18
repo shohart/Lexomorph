@@ -263,6 +263,16 @@ private final class BenchmarkRecordingFeed: @unchecked Sendable {
     }
 }
 
+private final class BenchmarkDrafts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: Set<String> = []
+    var chunks: Set<String> { lock.lock(); defer { lock.unlock() }; return seen }
+    func add(_ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        seen.formUnion(LLMCorrectionGuardrail.closedCorrectionChunks(text))
+    }
+}
+
 private func runStreamingBenchmark(profile: SpeechModelProfile, threads: Int, speed: Double,
                                    wavPaths: [String]) async throws -> Bool {
     setenv("LEXOMORPH_ASR_THREADS", String(threads), 1)
@@ -286,11 +296,13 @@ private func runStreamingBenchmark(profile: SpeechModelProfile, threads: Int, sp
         let batchSeconds = ProcessInfo.processInfo.systemUptime - batchStart
 
         let feed = BenchmarkRecordingFeed(samples: samples, speed: speed)
+        let drafts = BenchmarkDrafts()
         let driver = IncrementalOverlapTranscriber(
             engineGeneration: await worker.engineGeneration,
             pollInterval: 1.5 / speed,
             snapshot: { feed.prefix() },
             sampleCount: { feed.capturedCount() },
+            onDraft: { drafts.add($0) },
             transcribeWindow: { windowSamples in
                 try await worker.transcribeWithTokens(samples: windowSamples,
                                                       requestedAt: ProcessInfo.processInfo.systemUptime)
@@ -313,6 +325,10 @@ private func runStreamingBenchmark(profile: SpeechModelProfile, threads: Int, sp
         let identical = streamed.text == batch.text
         allIdentical = allIdentical && identical
         print("BENCH_STREAM file=\(path) duration_s=\(durationSeconds) speed=\(speed) batch_s=\(batchSeconds) post_release_s=\(postReleaseSeconds) release_wait_s=\(streamed.speculativeWaitSeconds) post_release_engine_s=\(streamed.engineCallSeconds) speculative_asr_s=\(recordingTime?.totalEngineCallSeconds ?? 0) speculative_windows=\(recordingTime?.count ?? 0) windows=\(windowCount) windows_reused=\(streamed.speculativeWindowsReused) identical=\(identical)")
+        // How much of the text the corrector would have finished by release.
+        let chunks = LLMCorrectionGuardrail.correctionChunks(streamed.text)
+        let ready = chunks.filter { drafts.chunks.contains($0) }
+        print("BENCH_AHEAD chunks=\(chunks.count) ready=\(ready.count) chars=\(streamed.text.count) chars_left=\(streamed.text.count - ready.reduce(0) { $0 + $1.count }) asked=\(drafts.chunks.count)")
         if !identical {
             print("BENCH_STREAM_TEXT batch=\(benchmarkEscapedText(batch.text))")
             print("BENCH_STREAM_TEXT streamed=\(benchmarkEscapedText(streamed.text))")

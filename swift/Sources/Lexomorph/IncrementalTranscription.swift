@@ -18,9 +18,15 @@ import Foundation
 // stability rule below only decides how much recording-time work is
 // wasted, never what the text says.
 //
-// The cache holds words only. Nothing here produces text, and nothing
-// here can reach the LLM: correction/rewrite (`finalizedText`) still runs
-// once per dictation, on the fully assembled text, after release.
+// The cache holds words only. The final text is always the one assembled
+// after release, and correction/rewrite run on that.
+//
+// When the bundled corrector is on, the driver also hands out DRAFTS: every
+// few seconds the open segment is transcribed as it stands and the text so
+// far, without its last (possibly unfinished) sentence, goes to `onDraft`.
+// The corrector works on those sentences ahead of time. A draft only ever
+// saves work: after release a correction is reused only when its input is
+// exactly the same text (LLMPostprocessingCoordinator.precorrect).
 
 /// FNV-1a over the samples' bit patterns. Not cryptographic: it only has
 /// to tell "this window is the same audio" from a different one in the
@@ -165,6 +171,7 @@ enum SpeculativeWindowPlanner {
 actor IncrementalOverlapTranscriber {
     typealias Snapshot = @Sendable () -> [Float]?
     typealias SampleCount = @Sendable () -> Int?
+    typealias Draft = @Sendable (String) async -> Void
     typealias TranscribeWindow = @Sendable ([Float]) async throws -> TokenTranscriptionWorkerResult
 
     private let snapshot: Snapshot
@@ -172,6 +179,9 @@ actor IncrementalOverlapTranscriber {
     private let transcribeWindow: TranscribeWindow
     private let pollNanoseconds: UInt64
     private let minimumSamples: Int
+    private let onDraft: Draft?
+    private let draftStepSamples: Int
+    private var lastDraftCount = 0
     private var cache: SpeculativeWindowCache
     private var loopTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
@@ -188,7 +198,10 @@ actor IncrementalOverlapTranscriber {
          sampleRate: Double = SAMPLE_RATE,
          snapshot: @escaping Snapshot,
          sampleCount: @escaping SampleCount,
+         onDraft: Draft? = nil,
          transcribeWindow: @escaping TranscribeWindow) {
+        self.onDraft = onDraft
+        self.draftStepSamples = Int(Self.draftStepSeconds * sampleRate)
         self.cache = SpeculativeWindowCache(engineGeneration: engineGeneration)
         self.pollNanoseconds = UInt64(max(0.01, pollInterval) * 1_000_000_000)
         self.minimumSamples = Int(PauseSegmenter.defaultMinSegmentSeconds * sampleRate)
@@ -197,16 +210,21 @@ actor IncrementalOverlapTranscriber {
         self.transcribeWindow = transcribeWindow
     }
 
+    /// How much new speech is worth transcribing the open segment again for.
+    static let draftStepSeconds: Double = 6
+
     /// The production wiring: the live recording of `audio` identified by
     /// `generation`, transcribed through `worker`'s token call.
     static func forRecording(audio: AudioCapture,
                              generation: UInt64,
-                             worker: TranscriptionWorker) async -> IncrementalOverlapTranscriber {
+                             worker: TranscriptionWorker,
+                             onDraft: Draft? = nil) async -> IncrementalOverlapTranscriber {
         let engineGeneration = await worker.engineGeneration
         let transcriber = IncrementalOverlapTranscriber(
             engineGeneration: engineGeneration,
             snapshot: { audio.activeRecordingSnapshot(generation: generation) },
             sampleCount: { audio.activeRecordingSampleCount(generation: generation) },
+            onDraft: onDraft,
             transcribeWindow: { samples in
                 try await worker.transcribeWithTokens(samples: samples,
                                                       requestedAt: ProcessInfo.processInfo.systemUptime)
@@ -244,6 +262,28 @@ actor IncrementalOverlapTranscriber {
         await running?.value
     }
 
+    /// Transcribes the open segment as it stands and hands out the text so
+    /// far. Best effort: any problem just means no draft this time.
+    private func makeDraft(prefix: [Float]) async {
+        let segments = PauseSegmenter.segment(samples: prefix, sampleRate: SAMPLE_RATE)
+        let windows = OverlapWindower.addOverlap(to: segments, sampleRate: SAMPLE_RATE)
+        guard let open = windows.last, open.hasSignal else { return }
+        var words: [[TranscribedWord]] = []
+        for window in windows.dropLast() {
+            // Not settled yet: the next poll is soon enough.
+            guard let cached = cache.result(for: window, engineGeneration: cache.engineGeneration) else { return }
+            words.append(cached.words)
+        }
+        lastDraftCount = prefix.count
+        guard let result = try? await transcribeWindow(open.samples) else { return }
+        words.append(result.transcription.words)
+        let text = windows.count == 1
+            ? result.transcription.text
+            : (try? assembleOverlapWindows(windows: windows, perWindowWords: words, fullSamples: prefix).text) ?? ""
+        let finished = Self.withoutLastSentence(text)
+        if !finished.isEmpty { await onDraft?(finished) }
+    }
+
     private func runLoop() async {
         var moreWorkReady = false
         while !stopRequested {
@@ -258,10 +298,14 @@ actor IncrementalOverlapTranscriber {
             moreWorkReady = false
 
             guard let count = sampleCount() else { return }
-            guard count >= minimumSamples else { continue }
+            let draftIsDue = onDraft != nil && count - lastDraftCount >= draftStepSamples
+            guard count >= minimumSamples || draftIsDue else { continue }
             guard let prefix = snapshot() else { return }
             let stable = SpeculativeWindowPlanner.stableWindows(prefix: prefix)
-            guard let next = stable.first(where: { !cache.contains($0) }) else { continue }
+            guard let next = stable.first(where: { !cache.contains($0) }) else {
+                if draftIsDue, !stopRequested { await makeDraft(prefix: prefix) }
+                continue
+            }
             guard !stopRequested else { return }
 
             do {
@@ -278,6 +322,20 @@ actor IncrementalOverlapTranscriber {
                 return
             }
         }
+    }
+}
+
+extension IncrementalOverlapTranscriber {
+    /// Text without its last sentence, which may still be going on.
+    static func withoutLastSentence(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var end: String.Index?
+        var previous: Character?
+        for index in trimmed.indices {
+            if trimmed[index].isWhitespace, let previous, ".!?…".contains(previous) { end = index }
+            previous = trimmed[index]
+        }
+        return end.map { String(trimmed[..<$0]) } ?? ""
     }
 }
 

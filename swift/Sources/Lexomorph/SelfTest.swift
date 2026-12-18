@@ -99,6 +99,8 @@ enum LexomorphSelfTest {
             return runSuite("personal-learning", testPersonalLearning)
         case "dev-version-order":
             return runSuite("dev-version-order", testDevVersionOrder)
+        case "correction-while-recording":
+            return runSuite("correction-while-recording", testCorrectionWhileRecording)
         case "personal-learning-run":
             // A full training run of several minutes; not part of `all`.
             return runSuite("personal-learning-run", { try MainActor.assumeIsolated { try testPersonalLearningRun() } })
@@ -6328,6 +6330,98 @@ enum LexomorphSelfTest {
             try expect(error, equals: .invalidManifest,
                        "direct update manifest should reject malformed checksums")
         }
+    }
+
+    private final class PrecorrectionTestLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var texts: [String] = [], active = 0, peak = 0
+        var asked: [String] { lock.lock(); defer { lock.unlock() }; return texts }
+        var maxActive: Int { lock.lock(); defer { lock.unlock() }; return peak }
+        func enter(_ text: String) { lock.lock(); texts.append(text); active += 1; peak = max(peak, active); lock.unlock() }
+        func leave() { lock.lock(); active -= 1; lock.unlock() }
+    }
+
+    private static func testCorrectionWhileRecording() throws {
+        // Whatever the rest of the dictation turns out to be, a closed chunk
+        // of its beginning is a chunk of the whole.
+        let sentences = (1...40).map { "Предложение \($0)" + String(repeating: " слово", count: $0 * 7 % 23) + "." }
+            + [(1...120).map { "длинно\($0)" }.joined(separator: " ") + ".", "И всё.", "Да."]
+        let whole = LLMCorrectionGuardrail.correctionChunks(sentences.joined(separator: " "))
+        var closedCount = 0
+        for count in 1...sentences.count {
+            let closed = LLMCorrectionGuardrail.closedCorrectionChunks(sentences.prefix(count).joined(separator: " "))
+            try expect(closed, equals: Array(whole.prefix(closed.count)), "closed chunks never change")
+            try expect(closed.count >= closedCount, equals: true, "closed chunks only grow")
+            closedCount = closed.count
+        }
+        try expect(closedCount >= whole.count - 1, equals: true, "only the last chunk may stay open")
+        try expect(IncrementalOverlapTranscriber.withoutLastSentence("Раз. Два! Три."), equals: "Раз. Два!", "last sentence is left out")
+        try expect(IncrementalOverlapTranscriber.withoutLastSentence("Версия 1.5 и"), equals: "", "no finished sentence yet")
+
+        let log = PrecorrectionTestLog()
+        let ask: Precorrection.Ask = { chunk in
+            log.enter(chunk); defer { log.leave() }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            return chunk == "плохо" ? .failure(.network) : .success("=" + chunk)
+        }
+        let outcome = try runParakeetEngineSynchronously { () -> ([String?], [String], [String?], [String?]) in
+            let work = Precorrection(model: "m", system: "s", ask: ask)
+            work.want(["а", "старое"])
+            work.want(["а", "б", "в"])  // a newer draft replaces what was waiting
+            try await Task.sleep(nanoseconds: 120_000_000)
+            work.stop()  // released while «б» is being corrected
+            let answers = [await work.answer(for: "а"), await work.answer(for: "б"), await work.answer(for: "в"),
+                           await work.answer(for: "А")]
+            work.want(["г"])
+            try await Task.sleep(nanoseconds: 120_000_000)
+            let asked = log.asked
+            let failing = Precorrection(model: "m", system: "s", ask: ask)
+            failing.want(["плохо", "дальше"])
+            let failed = [await failing.answer(for: "плохо"), await failing.answer(for: "дальше")]
+            // A custom endpoint never sees an unfinished dictation.
+            let settings = Settings(defaults: UserDefaults(suiteName: "com.local.lexomorph.selftest.correction-while-recording")!,
+                                    vocabularyStore: .inMemoryFallback())
+            let coordinator = LLMPostprocessingCoordinator()
+            var sessions: [String?] = []
+            settings.textPostprocessingMode = .correction
+            settings.llmEngineBackend = .bundledLocal
+            sessions.append(await coordinator.beginPrecorrection(settings: settings).map { _ in "on" })
+            settings.llmEngineBackend = .customEndpoint
+            sessions.append(await coordinator.beginPrecorrection(settings: settings).map { _ in "on" })
+            settings.llmEngineBackend = .bundledLocal
+            settings.textPostprocessingMode = .off
+            sessions.append(await coordinator.beginPrecorrection(settings: settings).map { _ in "on" })
+            return (answers, asked, failed, sessions)
+        }
+        try expect(outcome.0, equals: ["=а", "=б", nil, nil], "only exactly this text, waiting for the running one")
+        try expect(outcome.1, equals: ["а", "б"], "outdated and late chunks are not asked")
+        try expect(log.maxActive, equals: 1, "one request at a time")
+        try expect(outcome.2, equals: [nil, nil], "a failure ends it")
+        try expect(outcome.3, equals: ["on", nil, nil], "bundled corrector only")
+
+        // The driver's drafts: finished text of the growing recording.
+        let full = incrementalTestRecording()
+        let drafts = PrecorrectionTestLog()
+        try runParakeetEngineSynchronously {
+            let feed = IncrementalTestFeed(samples: full, step: Int(2 * SAMPLE_RATE))
+            let driver = IncrementalOverlapTranscriber(
+                engineGeneration: 1, pollInterval: 0.01,
+                snapshot: { feed.prefix() }, sampleCount: { feed.poll() },
+                onDraft: { drafts.enter($0); drafts.leave() },
+                transcribeWindow: { samples in
+                    let words = incrementalFakeResult(samples).transcription.words
+                        .map { TranscribedWord(w: $0.w + ".", start: $0.start, end: $0.end, conf: $0.conf) }
+                    return TokenTranscriptionWorkerResult(
+                        transcription: TokenTranscription(text: words.map(\.w).joined(separator: " "), frameSec: 0.04,
+                                                          tokens: [], words: words),
+                        workerQueueSeconds: 0, engineCallSeconds: 0, engineProcessingSeconds: 0)
+                })
+            await driver.start()
+            while !feed.isFullyFed { try await Task.sleep(nanoseconds: 5_000_000) }
+            _ = await driver.finish()
+        }
+        try expect(drafts.asked.count >= 3, equals: true, "a long recording gives several drafts")
+        try expect(drafts.asked.last!.count > drafts.asked.first!.count, equals: true, "drafts cover the text so far")
     }
 
     private static func testDevVersionOrder() throws {

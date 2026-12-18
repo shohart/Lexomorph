@@ -80,6 +80,7 @@ actor LLMPostprocessingCoordinator {
     /// The failure of the last correction/rewrite request, if any, so the
     /// bundled paths can tell a GPU fault from an ordinary failure.
     private var lastRequestFailure: LLMPostprocessError?
+    private var precorrection: Precorrection?
     /// The corrector was asked at all (its model is there and its host is up).
     private var correctionRan = false
 
@@ -603,26 +604,24 @@ actor LLMPostprocessingCoordinator {
         // guardrail then reverts each chunk on its own.
         let chunks = LLMCorrectionGuardrail.correctionChunks(text)
         let protectedWords = LLMCorrectionGuardrail.protectedWords(from: settings.vocabularyStore.asrHotwordPhrases())
+        // What was corrected while the user was still speaking, if it was
+        // asked of the same model with the same prompt.
+        let ahead = precorrection.flatMap { $0.model == model && $0.system == systemPrompt ? $0 : nil }
+        precorrection = nil
+        ahead?.stop()
+        var reused = 0
         var correctedChunks: [String] = []
         var keptOriginal = 0
         for (index, chunk) in chunks.enumerated() {
-            // Correction output is roughly the same length as the input,
-            // never longer in any meaningful way -- a generous multiple of
-            // the raw UTF-8 byte count is a safe token-budget heuristic
-            // without needing a real tokenizer on the Swift side.
-            let maxTokens = min(2048, max(64, chunk.utf8.count))
-            let result = await OpenAICompatibleClient.chatCompletion(
-                baseURL: baseURL,
-                apiKey: apiKey,
-                model: model,
-                systemPrompt: systemPrompt,
-                exampleTurns: exampleTurns,
-                userText: chunk,
-                enableThinking: false,
-                temperature: 0,
-                maxTokens: maxTokens,
-                useSystemProxy: settings.llmUseSystemProxy
-            )
+            let result: Result<String, LLMPostprocessError>
+            if let done = await ahead?.answer(for: chunk) {
+                result = .success(done)
+                reused += 1
+            } else {
+                result = await Self.chunkCorrection(baseURL: baseURL, apiKey: apiKey, model: model,
+                                                    system: systemPrompt, examples: exampleTurns,
+                                                    chunk: chunk, useSystemProxy: settings.llmUseSystemProxy)
+            }
             switch result {
             case .success(let corrected):
                 let whole = LLMCorrectionGuardrail.sanitizedCorrection(input: chunk, output: corrected)
@@ -642,8 +641,72 @@ actor LLMPostprocessingCoordinator {
         guard !correctedChunks.isEmpty else { return text }
         correctionRan = true
         let corrected = correctedChunks.joined(separator: " ")
-        log("LLM postprocessing: applied correction (\(text.count) → \(corrected.count) chars, \(chunks.count) chunk(s), \(keptOriginal) unchanged)")
+        log("LLM postprocessing: applied correction (\(text.count) → \(corrected.count) chars, \(chunks.count) chunk(s), \(keptOriginal) unchanged, \(reused) corrected while recording)")
         return corrected
+    }
+
+    private static func chunkCorrection(baseURL: URL, apiKey: String?, model: String,
+                                        system: String, examples: [OpenAICompatibleMessage],
+                                        chunk: String, useSystemProxy: Bool) async -> Result<String, LLMPostprocessError> {
+        // Correction output is roughly the same length as the input,
+        // never longer in any meaningful way -- a generous multiple of
+        // the raw UTF-8 byte count is a safe token-budget heuristic
+        // without needing a real tokenizer on the Swift side.
+        await OpenAICompatibleClient.chatCompletion(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            model: model,
+            systemPrompt: system,
+            exampleTurns: examples,
+            userText: chunk,
+            enableThinking: false,
+            temperature: 0,
+            maxTokens: min(2048, max(64, chunk.utf8.count)),
+            useSystemProxy: useSystemProxy
+        )
+    }
+
+    // MARK: - Correction while recording
+    //
+    // The corrector is the slowest step after release, so finished sentences
+    // are corrected while the user is still speaking. The answers are kept by
+    // their exact input: after release a chunk of the final text takes its
+    // answer from here only if the very same text was asked; anything else is
+    // asked again. So the result is what it would have been without this.
+    //
+    // Bundled corrector only: a custom endpoint would get text of a dictation
+    // the user may still cancel.
+
+    /// Starts over for a new recording. nil when there is nothing to do ahead.
+    func beginPrecorrection(settings: Settings) -> UUID? {
+        precorrection?.stop()
+        precorrection = nil
+        guard settings.textPostprocessingMode == .correction, settings.llmEngineBackend == .bundledLocal else { return nil }
+        let model = settings.correctionBundledModel
+        let prompt = correctionPrompt(model: model, settings: settings)
+        let identity = Self.correctionHostIdentity(model: model)
+        let name = "gec-\(model.rawValue)"
+        let started = Precorrection(model: name, system: prompt.system) { [weak self] chunk in
+            // Never starts a host: a cold one is loaded after release, with
+            // its notice, as before.
+            guard let self, let baseURL = await self.runningHostURL(identity: identity) else { return .failure(.network) }
+            return await Self.chunkCorrection(baseURL: baseURL, apiKey: nil, model: name,
+                                              system: prompt.system, examples: prompt.examples,
+                                              chunk: chunk, useSystemProxy: false)
+        }
+        precorrection = started
+        return started.id
+    }
+
+    /// The text of the dictation so far, whole sentences only.
+    func precorrect(_ text: String, session: UUID) {
+        guard let precorrection, precorrection.id == session else { return }
+        precorrection.want(LLMCorrectionGuardrail.closedCorrectionChunks(text))
+    }
+
+    private func runningHostURL(identity: String) async -> URL? {
+        guard let host = hostProcesses[identity], await host.isRunning else { return nil }
+        return await host.baseURL
     }
 
     // MARK: - Rewrite stage

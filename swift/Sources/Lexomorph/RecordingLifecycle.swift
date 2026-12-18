@@ -48,6 +48,21 @@ func removingFinalPeriod(from text: String) -> String {
     return String(withoutFinalPeriod)
 }
 
+/// `processedDictationText` with the user's settings. `isDraft`: the text is
+/// the beginning of a dictation still being spoken, so its last period is not
+/// the dictation's final one.
+func processedDictationText(rawTranscript: String, settings: Settings,
+                            isDraft: Bool = false) -> DictationTextProcessingResult {
+    processedDictationText(rawTranscript: rawTranscript,
+                           corrections: settings.transcriptCorrections,
+                           removeFillerWords: settings.removeFillerWords,
+                           removeFinalPeriod: settings.removeFinalPeriod && !isDraft,
+                           normalizeNumbersToDigits: settings.normalizeNumbersToDigits,
+                           language: settings.dictationLanguage,
+                           enabledFillerPresetKeys: settings.enabledFillerPresetKeys,
+                           customFillerWords: settings.enabledCustomFillerWords)
+}
+
 func processedDictationText(rawTranscript: String,
                                     corrections: [TranscriptCorrection],
                                     removeFillerWords: Bool,
