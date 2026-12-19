@@ -175,9 +175,13 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     private lazy var personalLearning = PersonalLearningCoordinator(
         settings: settings,
         isDictating: { [weak self] in self.map { $0.isRecording || $0.isBusy } ?? true },
-        onNewModel: { [weak self] in self?.reloadSpeechModelWhenIdle() })
+        onNewModel: { [weak self] in
+            self?.reloadSpeechModelWhenIdle()
+            self?.vocabularySync.syncPersonalModel()
+        })
     private var speechModelReloadTask: Task<Void, Never>?
-    private var lastKnownPersonalLearning = false
+    private var lastKnownPersonalModelMode = PersonalModelMode.off
+    private var lastKnownPersonalModelShared = false
     private let vocabularyLearnedToastController = VocabularyLearnedToastController()
     // Account sync of the vocabulary (VocabularySync.swift): the agent owns
     // the automatic triggers (launch, 5 s after a local edit, every 15 min).
@@ -395,8 +399,10 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         concealMenuBarIcon()
         setMenuBarState(.loading)
         startCorrectionSyncIfConfigured()
+        lastKnownPersonalModelMode = settings.personalModelMode
+        lastKnownPersonalModelShared = settings.personalModelShared
+        vocabularySync.onPersonalModelSynced = { [weak self] outcome in self?.personalModelSynced(outcome) }
         vocabularySync.start()
-        lastKnownPersonalLearning = settings.personalLearningEnabled
         personalLearning.start()
         HardwareCapabilities.shared.warmUpAsync()
         rebuildMenu()
@@ -580,10 +586,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             }
         }
         personalLearning.settingsChanged()
-        if settings.personalLearningEnabled != lastKnownPersonalLearning {
-            lastKnownPersonalLearning = settings.personalLearningEnabled
-            log("learning: turned \(lastKnownPersonalLearning ? "on" : "off")")
-            if FileManager.default.fileExists(atPath: PersonalModel.directory.path) { reloadSpeechModelWhenIdle() }
+        let mode = settings.personalModelMode, shared = settings.personalModelShared
+        if mode != lastKnownPersonalModelMode || shared != lastKnownPersonalModelShared {
+            let switched = (mode == .off) != (lastKnownPersonalModelMode == .off)
+            lastKnownPersonalModelMode = mode
+            lastKnownPersonalModelShared = shared
+            log("personal model: \(mode.rawValue)\(mode == .learn && shared ? ", shared" : "")")
+            if switched, FileManager.default.fileExists(atPath: PersonalModel.directory.path) { reloadSpeechModelWhenIdle() }
+            vocabularySync.syncPersonalModel()
         }
         rebuildMenu()
         Task { [llmPostprocessing, settings] in
@@ -601,8 +611,19 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     }
 
     @objc private func learningDataDeleted(_ notification: Notification) {
+        _ = settings.refreshFromDisk()
         personalLearning.settingsChanged()
         reloadSpeechModelWhenIdle()
+        vocabularySync.syncPersonalModel()
+    }
+
+    private func personalModelSynced(_ outcome: PersonalModelSyncOutcome) {
+        if outcome.modelChanged { reloadSpeechModelWhenIdle() }
+        guard outcome.steppedBack else { return }
+        lastKnownPersonalModelMode = settings.personalModelMode
+        personalLearning.settingsChanged()
+        DistributedNotificationCenter.default().postNotificationName(  // the open settings window
+            VOCABULARY_SYNC_STATUS_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
     }
 
     /// Switches between the original and the personal model between
@@ -612,7 +633,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         speechModelReloadTask = Task { @MainActor [weak self] in
             for _ in 0..<600 {
                 guard let self, !Task.isCancelled, !self.isTerminating else { return }
-                await self.asr.setUsesPersonalModel(self.settings.personalLearningEnabled)
+                await self.asr.setUsesPersonalModel(self.settings.personalModelMode != .off)
                 do {
                     if !self.isRecording, !self.isBusy, try await self.asr.reload() {
                         log("ASR: model switched")
@@ -794,7 +815,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
             do {
                 let throttler = ProgressThrottler()
-                await asr.setUsesPersonalModel(settings.personalLearningEnabled)
+                await asr.setUsesPersonalModel(settings.personalModelMode != .off)
                 try await asr.load(profile: speechModelProfile) { [weak self] fractionCompleted in
                     let title = speechModelStartupStatusTitle(fractionCompleted)
                     let fraction = speechModelStartupProgressValue(fractionCompleted)

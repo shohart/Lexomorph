@@ -5,8 +5,10 @@
 // job.json: {"model_directory", "assets_directory", "base_decoder",
 //   "base_joint" (float graphs of the same model revision),
 //   "recordings_directory" (<id>.wav + <id>.json), "output_directory",
-//   "trusted_correctors": [...], "protected_phrases": [...], "threads", "now"}
-// Recording: {"at", "asr", "rules", "corrector"?, "corrected"?, "final", "edited"?}
+//   "trusted_correctors": [...], "protected_phrases": [...], "threads", "now",
+//   "teacher"? (the server whose "taught" text replaces "corrected")}
+// Recording: {"at", "asr", "rules", "corrector"?, "corrected"?, "final", "edited"?,
+//   "taught"?, "taught_by"?}
 //
 // stdout: one JSON object per line: {"stage","done","total"} and, last,
 // {"report": {...}} or {"error": "..."}. Closing stdin cancels the run, so

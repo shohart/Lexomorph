@@ -428,6 +428,7 @@ json run(const json &job, const std::function<void(const char *, size_t, size_t)
     const fs::path model = fs::u8path(text_field(job, "model_directory")), assets = fs::u8path(text_field(job, "assets_directory"));
     const fs::path recordings = fs::u8path(text_field(job, "recordings_directory"));
     const fs::path output = fs::u8path(text_field(job, "output_directory"));
+    const std::string teacher = text_field(job, "teacher");
     std::set<std::string> trusted, protected_words;
     for (const auto &name : job.value("trusted_correctors", json::array())) trusted.insert(name.get<std::string>());
     for (const auto &phrase : job.value("protected_phrases", json::array()))
@@ -458,6 +459,12 @@ json run(const json &job, const std::function<void(const char *, size_t, size_t)
         d.id = entry.path().stem().u8string();
         d.has_teacher = d.record.value("corrected", json()).is_string() && trusted.count(text_field(d.record, "corrector"));
         d.has_user = d.record.value("edited", json()).is_string();
+        // The user's server checked it since. Not for an edited one: there the
+        // edit is compared with what the corrector had really inserted.
+        if (!teacher.empty() && !d.has_user && text_field(d.record, "taught_by") == teacher) {
+            d.record["corrected"] = text_field(d.record, "taught");
+            d.has_teacher = true;
+        }
         dictations.push_back(std::move(d));
     }
     // Newest first: the limits below then keep the recent speech.

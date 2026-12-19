@@ -314,6 +314,10 @@ _DEFAULTS: dict[str, Any] = {
     "numbers_as_digits": True,
     "remove_final_period": False,
     "auto_learn_vocabulary": True,
+    # The personal speech model from the device that learns (personal_model.py).
+    "personal_model_receive": False,
+    "personal_model_sha256": "",
+    "personal_model_learner_name": "",
     "synced_pref_stamps_v1": {},
     "system_prompt_sync_v1": {},
     "stop_on_silence": False,
@@ -400,6 +404,8 @@ _RUNTIME_KEYS = frozenset({
     "vocabulary_sync_last_server_revision",
     "vocabulary_sync_last_pushed_local_stamp",
     "vocabulary_sync_last_synced_at",
+    "personal_model_sha256",
+    "personal_model_learner_name",
     # The list of custom modes is written by its store and by the sync, not
     # by the settings window's draft (rewrite_styles.StyleStore).
     "rewrite_custom_styles_v1",
@@ -816,6 +822,19 @@ class Settings:
     def auto_learn_vocabulary(self) -> bool:
         val = self._get("auto_learn_vocabulary")
         return True if val is None else bool(val)
+
+    @property
+    def personal_model_receive(self) -> bool:
+        return bool(self._get("personal_model_receive"))
+
+    @property
+    def personal_model_sha256(self) -> str:
+        """The received model in use; empty when there is none."""
+        return str(self._get("personal_model_sha256") or "")
+
+    @property
+    def personal_model_learner_name(self) -> str:
+        return str(self._get("personal_model_learner_name") or "")
 
     @property
     def rewrite_enabled(self) -> bool:

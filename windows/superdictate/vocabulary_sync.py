@@ -240,7 +240,7 @@ class VocabularySync:
                  on_status: Optional[Callable[[SyncStatus], None]] = None,
                  platform: str = "windows", version: str = VERSION,
                  styles=None, usage=None, prompts=None,
-                 fillers=None, prefs=None) -> None:
+                 fillers=None, prefs=None, personal_model=None) -> None:
         self._store = store
         #: rewrite_styles.StyleStore / history.UsageStats, both optional:
         #: without them the pass is the vocabulary's alone.
@@ -251,6 +251,8 @@ class VocabularySync:
         #: synced_settings.FillerSync / PrefSync
         self._fillers = fillers
         self._prefs = prefs
+        #: personal_model.PersonalModelSync
+        self._personal_model = personal_model
         self._settings = settings
         self._tokens = tokens if tokens is not None else DpapiTokenStore()
         self._on_status = on_status
@@ -303,6 +305,19 @@ class VocabularySync:
 
     def _request(self, method: str, path: str, body: Optional[dict] = None,
                  token: Optional[str] = None) -> dict:
+        raw = self._request_raw(method, path, body, token)
+        if not raw:
+            return {}
+        try:
+            decoded = json.loads(raw)
+        except ValueError as exc:
+            raise SyncError(ERROR_SERVER, "the response is not JSON") from exc
+        if not isinstance(decoded, dict):
+            raise SyncError(ERROR_SERVER, "the response is not a JSON object")
+        return decoded
+
+    def _request_raw(self, method: str, path: str, body: Optional[dict] = None,
+                     token: Optional[str] = None) -> bytes:
         from .llm.host import _opener_for
 
         url = self._settings.vocabulary_sync_server_url.rstrip("/") + path
@@ -317,7 +332,7 @@ class VocabularySync:
         opener = _opener_for(url, self._settings.llm_use_system_proxy)
         try:
             with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-                raw = response.read()
+                return response.read()
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -333,15 +348,6 @@ class VocabularySync:
             raise SyncError(ERROR_SERVER, f"HTTP {exc.code} {detail}".strip()) from exc
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise SyncError(ERROR_NETWORK, str(getattr(exc, "reason", exc))) from exc
-        if not raw:
-            return {}
-        try:
-            decoded = json.loads(raw)
-        except ValueError as exc:
-            raise SyncError(ERROR_SERVER, "the response is not JSON") from exc
-        if not isinstance(decoded, dict):
-            raise SyncError(ERROR_SERVER, "the response is not a JSON object")
-        return decoded
 
     # -- account -----------------------------------------------------------
 
@@ -434,6 +440,11 @@ class VocabularySync:
             if applied or pushed:
                 log.info("Vocabulary sync: %d pushed, %d applied from the server", pushed, applied)
             self._set_status(SyncStatus(STATE_OK, email, synced))
+            if self._personal_model is not None:
+                try:
+                    self._personal_model.run(lambda path: self._request_raw("GET", path, token=token))
+                except Exception as exc:  # the next pass tries again
+                    log.warning("Personal model: not synced (%s)", exc)
             return applied
 
     def _pass(self, token: str) -> tuple[int, int]:

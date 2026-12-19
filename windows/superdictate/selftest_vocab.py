@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -2182,7 +2183,175 @@ def test_instant_start_5sec_default_migration() -> None:
            Settings(legacy_always).instant_start_mode, "always")
 
 
+def test_personal_model_receive() -> None:
+    """The personal speech model from another device: package, install, withdraw."""
+    import hashlib
+
+    from . import onnx_models, personal_model
+    from .settings import Settings
+
+    def sha(data: bytes) -> str:
+        return hashlib.sha256(data).hexdigest()
+
+    def package(decoder: bytes, joiner: bytes, base: str = "r1") -> bytes:
+        # Byte for byte what PersonalModelSync.swift writes.
+        header = json.dumps({"base": base, "createdAt": "2026-12-19T10:00:00Z",
+                             "decoder": {"sha256": sha(decoder), "size": len(decoder)},
+                             "joiner": {"sha256": sha(joiner), "size": len(joiner)}, "lessons": 7},
+                            separators=(",", ":")).encode()
+        return b"LXPM1\n" + header + b"\n" + decoder + joiner
+
+    def refused(data: bytes) -> bool:
+        try:
+            personal_model.unpack(data)
+            return False
+        except personal_model.PackageError:
+            return True
+
+    good = package(b"ONE\n\x00", b"J")
+    _check("personal model: the package opens", personal_model.unpack(good)[1:], (b"ONE\n\x00", b"J"))
+    _check("personal model: damaged packages are refused",
+           [refused(good[:-1]), refused(good[:-1] + b"K"), refused(b"{}"), refused(b"LXPM1\n[]\n")], [True] * 4)
+
+    work = Path(tempfile.mkdtemp(prefix="sd-personal-"))
+    saved = onnx_models.model_directory
+    onnx_models.model_directory = lambda model_id: work / model_id
+    try:
+        base = personal_model.base_directory()
+        base.mkdir(parents=True)
+        files = {"encoder": ("enc.onnx", b"ENCODER"), "tokens": ("vocab.txt", b"TOKENS"),
+                 "decoder": ("dec.int8.onnx", b"BASE"), "joiner": ("joint.int8.onnx", b"BASE J")}
+        for name, content in files.values():
+            (base / name).write_bytes(content)
+        (base / "manifest.json").write_text(json.dumps({
+            "schema": 1, "model_id": personal_model.BASE_MODEL_ID, "revision": "r1",
+            "files": {role: {"path": name, "size": len(content), "sha256": sha(content)}
+                      for role, (name, content) in files.items()}
+            | {"preprocessor": {"bundled": "gigaam_v3.onnx", "sha256": "0"}}}), encoding="utf-8")
+
+        settings = Settings(work / "Settings.json")
+        changes: list = []
+        server: dict = {"model": None, "file": b""}
+
+        def publish(data: bytes, revision: str = "r1") -> None:
+            server.update(file=data, model={"base": revision, "sha256": sha(data), "size": len(data)})
+
+        def get(path: str) -> bytes:
+            if path == "/v1/speech-model/file":
+                return server["file"]
+            return json.dumps({"learner": {"device": "m", "name": "Mac Pro"}, "model": server["model"]}).encode()
+
+        sync = personal_model.PersonalModelSync(settings, lambda: changes.append(settings.personal_model_sha256))
+        publish(good)
+        sync.run(get)
+        _check("personal model: off means nothing is fetched", (changes, settings.personal_model_sha256), ([], ""))
+
+        settings.apply({"personal_model_receive": True})
+        sync.run(get)
+        active = personal_model.active_directory(settings)
+        _check("personal model: received and active", (changes, active), ([sha(good)], personal_model.directory_for(sha(good))))
+        manifest = json.loads((active / "manifest.json").read_text(encoding="utf-8"))
+        _check("personal model: its layers, this device's encoder",
+               {role: (active / entry["path"]).read_bytes() for role, entry in manifest["files"].items()
+                if role != "preprocessor"},
+               {"encoder": b"ENCODER", "tokens": b"TOKENS", "decoder": b"ONE\n\x00", "joiner": b"J"})
+        _check("personal model: the host still sees the base model id", manifest["model_id"], personal_model.BASE_MODEL_ID)
+        _check("personal model: who learns is known", settings.personal_model_learner_name, "Mac Pro")
+        sync.run(get)
+        _check("personal model: not fetched twice", len(changes), 1)
+
+        second = package(b"TWO", b"J2")
+        publish(second)
+        sync.run(get)
+        personal_model.remove_unused(settings)
+        _check("personal model: an update replaces the old one",
+               (personal_model.active_directory(settings), active.exists()),
+               (personal_model.directory_for(sha(second)), False))
+
+        publish(package(b"THREE", b"J3", base="r2"), revision="r2")
+        sync.run(get)
+        _check("personal model: one for another base is left alone", settings.personal_model_sha256, sha(second))
+
+        publish(second)
+        server["file"] = good  # not what the state promised
+        (personal_model.directory_for(sha(second)) / "manifest.json").unlink()
+        shutil.rmtree(personal_model.directory_for(sha(second)))
+        _check("personal model: missing files mean the original model", personal_model.active_directory(settings), None)
+        try:
+            sync.run(get)
+            broken = "accepted"
+        except personal_model.PackageError:
+            broken = "refused"
+        _check("personal model: a wrong file is refused", broken, "refused")
+
+        server["model"] = None
+        sync.run(get)
+        personal_model.remove_unused(settings)
+        _check("personal model: withdrawn", (settings.personal_model_sha256, personal_model.active_directory(settings)), ("", None))
+
+        # The window's draft must not roll the received model back.
+        draft = settings.snapshot()
+        settings.update_runtime({"personal_model_sha256": "abc"})
+        settings.apply(draft)
+        _check("personal model: a stale draft keeps it", settings.personal_model_sha256, "abc")
+    finally:
+        onnx_models.model_directory = saved
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_personal_model_loading() -> None:
+    """Which folder the speech host is started on."""
+    from . import asr, onnx_models
+
+    started: list = []
+    broken: set = set()
+
+    class FakeHost:
+        model_id, load_seconds, provider_actual = onnx_models.GIGAAM_V3_MODEL_ID, 0.0, "cpu"
+
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def create(self, *, model_directory, **_kwargs) -> None:
+            started.append(model_directory.name)
+            if model_directory.name in broken:
+                raise RuntimeError("broken model")
+
+        def shutdown(self) -> None:
+            pass
+
+    saved = asr.OnnxHost, onnx_models.host_executable, onnx_models.model_directory, asr.SpeechModel._warm_up
+    asr.OnnxHost = FakeHost
+    onnx_models.host_executable = lambda: Path("host/LexomorphOnnxHost.exe")
+    onnx_models.model_directory = lambda model_id: Path("models") / "base"
+    asr.SpeechModel._warm_up = staticmethod(lambda _host: None)
+    try:
+        model = asr.SpeechModel(profile=asr.PROFILE_GIGAAM_V3, backend=asr.BACKEND_CPU)
+        model.set_personal_directory(None)
+        model.set_personal_directory(Path("models") / "mine")
+        _check("personal model: nothing starts before the model is loaded", started, [])
+        model._start_host()
+        model.set_personal_directory(Path("models") / "newer")
+        model.set_personal_directory(Path("models") / "newer")
+        model.set_personal_directory(None)
+        _check("personal model: a loaded model is switched, once per change", started, ["mine", "newer", "base"])
+        started.clear()
+        broken.add("bad")
+        model.set_personal_directory(Path("models") / "bad")
+        _check("personal model: one that does not load gives way to the original", started, ["bad", "base"])
+        started.clear()
+        other = asr.SpeechModel(profile=asr.PROFILE_PARAKEET_ULTRA, backend=asr.BACKEND_CPU)
+        other.set_personal_directory(Path("models") / "mine")
+        other._start_host()
+        _check("personal model: never for another speech model", started, ["base"])
+    finally:
+        asr.OnnxHost, onnx_models.host_executable, onnx_models.model_directory = saved[:3]
+        asr.SpeechModel._warm_up = staticmethod(saved[3])
+
+
 TESTS = [
+    test_personal_model_receive,
+    test_personal_model_loading,
     test_custom_hotwords_store,
     test_custom_hotwords_window,
     test_custom_styles_window,

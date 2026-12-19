@@ -645,6 +645,28 @@ actor LLMPostprocessingCoordinator {
         return corrected
     }
 
+    /// A dictation corrected by the server that teaches the speech model
+    /// (PersonalLearning.swift): the same chunks, prompt and checks as for an
+    /// everyday custom server, but a failure is reported, not papered over.
+    static func taughtText(_ text: String, baseURL: URL, model: String, settings: Settings) async -> Result<String, LLMPostprocessError> {
+        let vocabulary = settings.transcriptCorrections
+        let system = LLMCorrectionPrompt.systemPrompt(vocabulary: vocabulary, model: .qwen35_4b)
+        let examples = LLMCorrectionPrompt.exampleTurns(vocabulary: vocabulary, model: .qwen35_4b)
+        let protectedWords = LLMCorrectionGuardrail.protectedWords(from: settings.vocabularyStore.asrHotwordPhrases())
+        let key = settings.learningTeacherAPIKey
+        var corrected: [String] = []
+        for chunk in LLMCorrectionGuardrail.correctionChunks(text) {
+            switch await chunkCorrection(baseURL: baseURL, apiKey: key.isEmpty ? nil : key, model: model, system: system,
+                                         examples: examples, chunk: chunk, useSystemProxy: settings.llmUseSystemProxy) {
+            case .success(let answer):
+                let whole = LLMCorrectionGuardrail.sanitizedCorrection(input: chunk, output: answer)
+                corrected.append(LLMCorrectionGuardrail.faithfulWords(input: chunk, output: whole, protected: protectedWords))
+            case .failure(let error): return .failure(error)
+            }
+        }
+        return .success(corrected.joined(separator: " "))
+    }
+
     private static func chunkCorrection(baseURL: URL, apiKey: String?, model: String,
                                         system: String, examples: [OpenAICompatibleMessage],
                                         chunk: String, useSystemProxy: Bool) async -> Result<String, LLMPostprocessError> {

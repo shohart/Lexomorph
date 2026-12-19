@@ -1,4 +1,5 @@
 """Tests for the vocabulary sync service: python -m pytest test_app.py"""
+import hashlib
 import os
 import tempfile
 
@@ -637,3 +638,59 @@ def test_new_collections_skip_events_and_migrate_cleanly():
                  fillers=[_fl("блин", "2026-11-22T10:00:00Z")],
                  prefs=[_pf("normalize_numbers", "true", "2026-11-22T10:00:00Z")])
     assert len(body["system_prompts"]) == 1 and len(body["fillers"]) == 1 and len(body["prefs"]) == 1
+
+
+def test_speech_model_one_learning_device():
+    h = bearer(auth("speech@example.com").json()["token"])
+    other = bearer(auth("speech-other@example.com").json()["token"])
+    url = "/v1/speech-model"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=h).json() == {"learner": None, "model": None}
+    assert client.get(url + "/file", headers=h).status_code == 404
+
+    data = os.urandom(50_000)
+    digest = hashlib.sha256(data).hexdigest()
+
+    def upload(device, sha=digest, body=data, headers=h):
+        return client.put(url + "/file", headers=headers, content=body,
+                          params={"device": device, "base": "322c3b29", "sha256": sha})
+
+    assert upload("strong").status_code == 409  # nobody has claimed the role
+    r = client.put(url + "/learner", headers=h, json={"device": "strong", "name": "Mac Pro"})
+    assert r.json() == {"learner": {"device": "strong", "name": "Mac Pro"}, "model": None}
+    assert upload("strong", sha="0" * 64).status_code == 422
+    assert upload("strong", body=b"").status_code == 422
+    assert client.get(url, headers=h).json()["model"] is None
+    r = upload("strong")
+    assert r.status_code == 200
+    model = r.json()["model"]
+    assert (model["sha256"], model["size"], model["base"]) == (digest, 50_000, "322c3b29")
+    assert client.get(url + "/file", headers=h).content == data
+    assert upload("laptop").status_code == 409
+
+    # Another account sees nothing of it.
+    assert client.get(url, headers=other).json() == {"learner": None, "model": None}
+    assert client.get(url + "/file", headers=other).status_code == 404
+
+    # The role moves; the model stays until the new device has its own.
+    r = client.put(url + "/learner", headers=h, json={"device": "laptop", "name": "Laptop"})
+    assert r.json()["learner"]["device"] == "laptop" and r.json()["model"]["sha256"] == digest
+    assert upload("strong").status_code == 409
+    assert client.delete(url, headers=h, params={"device": "strong"}).status_code == 409
+    assert client.delete(url, headers=h, params={"device": "laptop"}).status_code == 204
+    assert client.get(url, headers=h).json() == {"learner": None, "model": None}
+
+
+def test_speech_model_size_limit(monkeypatch):
+    h = bearer(auth("speech-big@example.com").json()["token"])
+    client.put("/v1/speech-model/learner", headers=h, json={"device": "d"})
+    monkeypatch.setattr(service, "MAX_SPEECH_MODEL_BYTES", 10)
+    r = client.put("/v1/speech-model/file", headers=h, content=b"x" * 11,
+                   params={"device": "d", "base": "r", "sha256": hashlib.sha256(b"x" * 11).hexdigest()})
+    assert r.status_code == 413
+
+
+def test_speech_model_leaves_the_vocabulary_alone():
+    h = bearer(auth("speech-rev@example.com").json()["token"])
+    client.put("/v1/speech-model/learner", headers=h, json={"device": "d"})
+    assert client.get("/v1/vocabulary?since=0", headers=h).json()["revision"] == 0

@@ -840,6 +840,9 @@ class SettingsWindow(QDialog):
         self._auto_learn = self._checkbox(
             section, "settings_auto_learn_vocabulary", "auto_learn_vocabulary",
             i18n.tr("settings_auto_learn_vocabulary_hint"))
+        self._personal_model = self._checkbox(
+            section, "settings_personal_model", "personal_model_receive",
+            i18n.tr("settings_personal_model_hint"))
 
         column = QLabel(i18n.tr("corrections_hint_column"))
         column.setObjectName("Caption")

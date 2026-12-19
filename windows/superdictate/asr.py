@@ -196,6 +196,7 @@ class SpeechModel:
         self.model_id = model_id_for(self.profile, self.backend)
         self.threads = threads or resolved_thread_count()
         self._host: Optional[OnnxHost] = None
+        self._personal_directory: Optional[Path] = None
         self._lock = threading.Lock()
         self._state = State.IDLE
         self._error: Optional[str] = None
@@ -322,10 +323,20 @@ class SpeechModel:
         if self._host is not None:
             self._host.shutdown()
             self._host = None
+        personal = self._personal_directory if self.model_id == onnx_models.GIGAAM_V3_MODEL_ID else None
+        if personal is not None:
+            try:
+                self._create_host(executable, personal)
+                return
+            except Exception as exc:
+                log.warning("The personal model does not load (%s); using the original one", exc)
+        self._create_host(executable, onnx_models.model_directory(self.model_id))
+
+    def _create_host(self, executable: Path, model_directory: Path) -> None:
         host = OnnxHost([str(executable)], cwd=executable.parent,
                         stderr_path=paths.LOG_DIR / "OnnxHost.log")
         try:
-            host.create(model_directory=onnx_models.model_directory(self.model_id),
+            host.create(model_directory=model_directory,
                         assets_directory=onnx_models.assets_directory(),
                         threads=self.threads,
                         expected_model_id=self.model_id)
@@ -335,7 +346,7 @@ class SpeechModel:
         self._host = host
         self.generation += 1
         log.info("ONNX model %s loaded in %.1fs (provider=%s, threads=%d)",
-                 host.model_id or self.model_id, host.load_seconds,
+                 model_directory.name, host.load_seconds,
                  host.provider_actual, self.threads)
         self._warm_up(host)
 
@@ -378,6 +389,17 @@ class SpeechModel:
             log.info("Warm-up inference took %.2fs", time.monotonic() - started)
         except OnnxHostError as exc:
             log.warning("Warm-up failed (continuing anyway): %s", exc)
+
+    def set_personal_directory(self, directory: Optional[Path]) -> None:
+        """The personal copy of the model to load instead of the original one
+        (personal_model.py), or None. A loaded model is switched at once,
+        between requests."""
+        with self._lock:
+            if directory == self._personal_directory:
+                return
+            self._personal_directory = directory
+            if self._host is not None and self.backend == BACKEND_CPU and self.model_id == onnx_models.GIGAAM_V3_MODEL_ID:
+                self._start_host()
 
     def unload(self) -> None:
         with self._lock:

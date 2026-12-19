@@ -6,7 +6,9 @@
 // time, when the Mac is idle, the LexomorphLearner helper turns corrections
 // that match the sound into a personal copy of the model's two small
 // layers, and only a copy that proves better on held-out dictations is used.
-// Nothing here is ever sent anywhere or synced. Off by default.
+// Recordings never leave this Mac. The result can go to the user's other
+// devices (PersonalModelSync.swift), and the text of dictations to a server the
+// user picked to check them, both only when turned on. Off by default.
 
 import AppKit
 import Carbon.HIToolbox
@@ -97,6 +99,33 @@ enum LearningStore {
         }
     }
 
+    /// Recordings the server `teacher` has not checked yet, newest first. One
+    /// the user edited needs no teacher.
+    static func untaught(by teacher: String, in folder: URL? = nil) -> [(id: String, text: String)] {
+        listing(folder ?? (try? recordingsDirectory()))
+            .filter { $0.url.pathExtension == "json" }
+            .sorted { $0.modified > $1.modified }
+            .compactMap { file in
+                guard let data = try? Data(contentsOf: file.url),
+                      let entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      entry["edited"] == nil, entry["taught_by"] as? String != teacher,
+                      let text = entry["rules"] as? String, !text.isEmpty else { return nil }
+                return (file.url.deletingPathExtension().lastPathComponent, text)
+            }
+    }
+
+    static func attachTeacher(id: String, taught: String, by teacher: String, in folder: URL? = nil) {
+        queue.async {
+            guard let url = try? (folder ?? recordingsDirectory()).appendingPathComponent("\(id).json"),
+                  let data = try? Data(contentsOf: url),
+                  var entry = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            entry["taught"] = taught
+            entry["taught_by"] = teacher
+            guard let json = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys]) else { return }
+            try? write(json, to: url)
+        }
+    }
+
     static func waitForWrites() { queue.sync {} }
 
     static func usage(in folder: URL? = nil) -> (count: Int, bytes: Int64) {
@@ -108,10 +137,12 @@ enum LearningStore {
         listing(try? recordingsDirectory()).filter { $0.url.pathExtension == "wav" && $0.modified > date }.count
     }
 
-    /// Recordings, reports and the personal model: everything learned.
-    static func deleteEverything() throws {
+    /// Recordings, reports and the personal model. `keepReceived`: a model that
+    /// came from another device stays, this one only receives.
+    static func deleteEverything(keepReceived: Bool = false) throws {
         try queue.sync {
             try FileManager.default.removeItem(at: directory())
+            if keepReceived, PersonalModel.isReceived(PersonalModel.directory) { return }
             for url in [PersonalModel.directory, PersonalModel.candidateDirectory]
             where FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.removeItem(at: url)
@@ -274,12 +305,18 @@ enum PersonalModel {
         return onnxModelCacheDirectory(modelID: GIGAAM_V3_ONNX_MODEL_ID + suffix)
     }
 
+    static func manifest(_ directory: URL) -> [String: Any]? {
+        (try? Data(contentsOf: directory.appendingPathComponent("manifest.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    /// Learned on another device.
+    static func isReceived(_ directory: URL) -> Bool {
+        (manifest(directory)?["personal"] as? [String: Any])?["received"] as? Bool == true
+    }
+
     /// Usable only on top of the same base revision it was trained from.
     static func matches(_ personal: URL, base: URL) -> Bool {
-        func manifest(_ url: URL) -> [String: Any]? {
-            (try? Data(contentsOf: url.appendingPathComponent("manifest.json")))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        }
         guard let mine = manifest(personal), let original = manifest(base), mine["personal"] != nil,
               let revision = original["revision"] as? String else { return false }
         return mine["revision"] as? String == revision
@@ -396,6 +433,10 @@ final class PersonalLearningCoordinator {
             defer { starting = false }
             do {
                 try await launch()
+            } catch is CancellationError {
+                finish(report: ["reason": "cancelled"])
+            } catch is TeacherUnavailable {
+                finish(report: ["reason": "teacher_unavailable"])
             } catch {
                 log("learning: cannot start (\(error.localizedDescription))")
                 finish(report: ["reason": "failed"])
@@ -421,6 +462,7 @@ final class PersonalLearningCoordinator {
             try await downloadOnnxFile(file, into: base) { _ in }
         }
         let model = try await downloadOnnxModelIfNeeded(profile: profile)
+        let teacher = try await askTeacher()
         LearningStore.waitForWrites()
         var job: [String: Any] = [
             "model_directory": model.path, "assets_directory": resources.assetsDirectory.path,
@@ -431,6 +473,7 @@ final class PersonalLearningCoordinator {
             "threads": max(2, TranscriptionWorker.physicalCPUCoreCount() / 2),
             "now": VocabularyStore.timestamp(),
         ]
+        job["teacher"] = teacher
         for file in PersonalModel.baseFiles { job[file.role] = base.appendingPathComponent(file.path).path }
         let jobURL = folder.appendingPathComponent("job.json")
         try JSONSerialization.data(withJSONObject: job).write(to: jobURL, options: .atomic)
@@ -466,6 +509,37 @@ final class PersonalLearningCoordinator {
         log("learning: started on \(LearningStore.usage().count) dictation(s)")
     }
 
+    private struct TeacherUnavailable: Error {}
+
+    /// Has the user's server correct the dictations it has not seen. Returns
+    /// its model name, nil when the everyday corrector teaches.
+    private func askTeacher() async throws -> String? {
+        guard settings.learningTeacherIsServer else { return nil }
+        let model = settings.learningTeacherModelName
+        guard let url = URL(string: settings.learningTeacherBaseURL), url.host != nil, !model.isEmpty else {
+            log("learning: the checking server has no address or model name")
+            throw TeacherUnavailable()
+        }
+        LearningStore.waitForWrites()
+        let waiting = LearningStore.untaught(by: model)
+        for (index, dictation) in waiting.enumerated() {
+            guard settings.personalLearningEnabled else { throw CancellationError() }
+            switch await LLMPostprocessingCoordinator.taughtText(dictation.text, baseURL: url, model: model, settings: settings) {
+            case .success(let text): LearningStore.attachTeacher(id: dictation.id, taught: text, by: model)
+            case .failure(let error):
+                log("learning: the checking server does not answer (\(error)); trying again later")
+                throw TeacherUnavailable()
+            }
+            var status = LearningStatus.load()
+            status.running = true
+            status.stage = "teaching"
+            status.fraction = Double(index + 1) / Double(waiting.count)
+            status.save()
+        }
+        log("learning: \(model) checked \(waiting.count) dictation(s)")
+        return model
+    }
+
     /// In the bundle, or next to a `swift build` binary.
     private static func helperURL() -> URL? {
         [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LexomorphLearner"),
@@ -499,12 +573,14 @@ final class PersonalLearningCoordinator {
         input = nil
         var status = LearningStatus.load()
         status.running = false
-        status.lastRunAt = Date()
+        let reason = report["reason"] as? String
+        // Neither counts as a run: the next idle moment tries again.
+        if reason != "cancelled", reason != "teacher_unavailable" { status.lastRunAt = Date() }
         let heldOut = report["held_out"] as? [String: Any]
         status.lessons = report["lessons"] as? Int ?? 0
         status.recovered = heldOut?["recovered"] as? Int ?? 0
         status.fixes = heldOut?["fixes"] as? Int ?? 0
-        status.lastReason = report["reason"] as? String
+        status.lastReason = reason
         // "Delete everything" may have come while the helper was finishing.
         if report["accepted"] as? Bool == true, let jobURL, FileManager.default.fileExists(atPath: jobURL.path) {
             do {
@@ -590,6 +666,41 @@ func testPersonalLearning() throws {
 }
 
 #if DEBUG
+/// The server as a teacher, against a local OpenAI-compatible stub.
+func testLearningTeacher() throws {
+    func check(_ ok: Bool, _ what: String) throws {
+        if !ok { throw VocabularyLearningTestFailure("learning-teacher: \(what)") }
+    }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("learning-teacher-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for (id, extra) in [("a", "\"corrected\": \"x\", \"corrector\": \"y\""), ("b", "\"edited\": \"правка\""), ("c", "\"taught\": \"t\", \"taught_by\": \"big\"")] {
+        try Data("{\"rules\": \"запусти докер\", \(extra)}".utf8).write(to: folder.appendingPathComponent(id + ".json"))
+    }
+    try check(LearningStore.untaught(by: "big", in: folder).map(\.id) == ["a"], "only what it has not seen and the user did not edit")
+    try check(Set(LearningStore.untaught(by: "other", in: folder).map(\.id)) == ["a", "c"], "another model checks again")
+    LearningStore.attachTeacher(id: "a", taught: "запусти Docker", by: "big", in: folder)
+    LearningStore.waitForWrites()
+    try check(LearningStore.untaught(by: "big", in: folder).isEmpty, "asked once")
+    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("a.json"))) as? [String: Any]
+    try check(saved?["taught"] as? String == "запусти Docker" && saved?["corrected"] as? String == "x", "kept apart from the everyday corrector")
+
+    let suite = "com.local.lexomorph.selftest.learning-teacher"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let settings = Settings(defaults: defaults, vocabularyStore: .inMemoryFallback())
+    let dead = URL(string: "http://127.0.0.1:9")!
+    let failed = try LexomorphSelfTest.runParakeetEngineSynchronously { await LLMPostprocessingCoordinator.taughtText("запусти докер", baseURL: dead, model: "big", settings: settings) }
+    if case .success = failed { try check(false, "an unreachable server must not pass for an answer") }
+    guard let raw = ProcessInfo.processInfo.environment["SD_TEACHER_TEST_URL"], let url = URL(string: raw) else {
+        print("SKIP learning-teacher server part: SD_TEACHER_TEST_URL is not set")
+        return
+    }
+    let answer = try LexomorphSelfTest.runParakeetEngineSynchronously { await LLMPostprocessingCoordinator.taughtText("запусти докер", baseURL: url, model: "big", settings: settings) }
+    guard case .success(let text) = answer else { throw VocabularyLearningTestFailure("learning-teacher: no answer: \(answer)") }
+    try check(text == "Запусти Docker.", "the answer is used: \(text)")
+}
+
 /// The whole run as the app does it: helper, progress, report, installed
 /// model. Needs LEXOMORPH_LEARNING_TEST_ROOT, a throwaway folder with
 /// Learning/Recordings and Learning/Base filled, and the installed model.

@@ -24,6 +24,12 @@ account and sync model.
     `auto_learn_vocabulary`, `asr_hotwords_enabled`, `asr_hotwords_strength`,
     `interface_language`), independent LWW per key.
   - `usage`: per-device per-day dictation statistics, absolute values, LWW.
+- Personal speech model, apart from the collections and the revision:
+  `GET /v1/speech-model`, `PUT /v1/speech-model/learner`,
+  `PUT|GET /v1/speech-model/file`, `DELETE /v1/speech-model?device=`. One file
+  per account, cap `VOCAB_SYNC_MAX_SPEECH_MODEL_BYTES`=16 MiB, replaced only by
+  the account's learning device. The Caddy vhost needs `request_body max_size`
+  of 20MB (it was 2MB).
 - Only `entries` changes are written to `events`; all other collections never
   enter `events`.
 - `GET /healthz` returns `{"ok": true, "capabilities": [...]}` so clients and

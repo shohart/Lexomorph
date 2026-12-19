@@ -36,6 +36,7 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
     var vocabularySyncEmailInput: String?
     var vocabularySyncPasswordInput = ""
     var vocabularySyncBusy = false
+    var shownPersonalModelMode: PersonalModelMode?
     var vocabularySyncMessage: String?
     weak var vocabularySyncStatusLabel: NSTextField?
 
@@ -103,6 +104,9 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
     static let rewriteCustomModelNameFieldTag = 9006
     static let vocabularySyncEmailFieldTag = 9007
     static let vocabularySyncPasswordFieldTag = 9008
+    static let learningTeacherBaseURLFieldTag = 9009
+    static let learningTeacherAPIKeyFieldTag = 9010
+    static let learningTeacherModelNameFieldTag = 9011
     static let correctionSystemPromptEditorID = NSUserInterfaceItemIdentifier("correction-system-prompt-editor")
     static let rewriteSystemPromptEditorID = NSUserInterfaceItemIdentifier("rewrite-system-prompt-editor")
 
@@ -1075,9 +1079,19 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         applyLiveSetting({ $0.autoLearnVocabularyEnabled = on }, updateDraft: { $0.autoLearnVocabularyEnabled = on })
     }
 
-    @objc func togglePersonalLearningSetting(_ sender: NSSwitch) {
+    @objc func selectPersonalModelMode(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String, let mode = PersonalModelMode(rawValue: raw) else { return }
+        applyLiveSetting({ $0.personalModelMode = mode }, updateDraft: { _ in })
+    }
+
+    @objc func togglePersonalModelShared(_ sender: NSSwitch) {
         let on = sender.state == .on
-        applyLiveSetting({ $0.personalLearningEnabled = on }, updateDraft: { $0.personalLearningEnabled = on })
+        applyLiveSetting({ $0.personalModelShared = on }, updateDraft: { _ in })
+    }
+
+    @objc func selectLearningTeacher(_ sender: NSPopUpButton) {
+        let server = sender.selectedItem?.representedObject as? String == "server"
+        applyLiveSetting({ $0.learningTeacherIsServer = server }, updateDraft: { _ in })
     }
 
     @objc func runPersonalLearningNow(_ sender: NSButton) {
@@ -1091,13 +1105,17 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = t("Удалить записи и личную модель?", "Delete recordings and the personal model?")
-        alert.informativeText = t("Записи голоса и всё выученное будут стёрты с этого Mac. Словарь не изменится.",
-                                  "Voice recordings and everything learned will be erased from this Mac. The vocabulary stays.")
+        alert.informativeText = settings.personalModelShared && settings.personalModelMode != .receive
+            ? t("Записи голоса и всё выученное будут стёрты с этого Mac, модель исчезнет с сервера и с других ваших устройств. Словарь не изменится.",
+                "Voice recordings and everything learned will be erased from this Mac; the model goes from the server and your other devices. The vocabulary stays.")
+            : t("Записи голоса и всё выученное здесь будут стёрты с этого Mac. Словарь не изменится.",
+                "Voice recordings and everything learned here will be erased from this Mac. The vocabulary stays.")
         alert.addButton(withTitle: t("Отмена", "Cancel"))
         alert.addButton(withTitle: t("Удалить", "Delete"))
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         do {
-            try LearningStore.deleteEverything()
+            if settings.personalModelShared, settings.personalModelMode != .receive { settings.personalModelWithdrawPending = true }
+            try LearningStore.deleteEverything(keepReceived: settings.personalModelMode == .receive)
         } catch {
             log("learning: cannot delete the data (\(error.localizedDescription))")
         }
@@ -1329,6 +1347,12 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
             stageSetting({ $0.llmCustomAPIKey = field.stringValue }, refreshDetail: false)
         case Self.llmCustomModelNameFieldTag:
             stageSetting({ $0.llmCustomModelName = field.stringValue }, refreshDetail: false)
+        case Self.learningTeacherBaseURLFieldTag:
+            stageSetting({ $0.learningTeacherBaseURL = field.stringValue }, refreshDetail: false)
+        case Self.learningTeacherAPIKeyFieldTag:
+            stageSetting({ $0.learningTeacherAPIKey = field.stringValue }, refreshDetail: false)
+        case Self.learningTeacherModelNameFieldTag:
+            stageSetting({ $0.learningTeacherModelName = field.stringValue }, refreshDetail: false)
         case Self.rewriteCustomBaseURLFieldTag:
             stageSetting({ $0.rewriteCustomBaseURL = field.stringValue }, refreshDetail: false)
         case Self.rewriteCustomAPIKeyFieldTag:
@@ -1410,6 +1434,9 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         settings.llmCustomBaseURL = draft.llmCustomBaseURL
         settings.llmCustomAPIKey = draft.llmCustomAPIKey
         settings.llmCustomModelName = draft.llmCustomModelName
+        settings.learningTeacherBaseURL = draft.learningTeacherBaseURL
+        settings.learningTeacherAPIKey = draft.learningTeacherAPIKey
+        settings.learningTeacherModelName = draft.learningTeacherModelName
         settings.rewriteCustomBaseURL = draft.rewriteCustomBaseURL
         settings.rewriteCustomAPIKey = draft.rewriteCustomAPIKey
         settings.rewriteCustomModelName = draft.rewriteCustomModelName
@@ -1751,6 +1778,11 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
     }
 
     private func vocabularySyncStatusChanged() {
+        _ = settings.refreshFromDisk()
+        if let shown = shownPersonalModelMode, shown != settings.personalModelMode {
+            shownPersonalModelMode = settings.personalModelMode
+            refreshDetailContent(preserveScroll: true)
+        }
         if vocabularySyncStatusLabel != nil, !vocabularySyncBusy, !vocabularySync.isSignedIn {
             refreshDetailContent(preserveScroll: true)
         } else {

@@ -564,7 +564,7 @@ extension LexomorphControlPanelApp {
         return container
     }
 
-    private func endpointFieldRow(title: String, placeholder: String, value: String, tag: Int, secure: Bool) -> NSView {
+    func endpointFieldRow(title: String, placeholder: String, value: String, tag: Int, secure: Bool) -> NSView {
         let row = NSStackView()
         row.orientation = .vertical
         row.alignment = .leading

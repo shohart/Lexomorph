@@ -25,8 +25,11 @@ see [docs/branding/MIGRATION_NOTES.md](docs/branding/MIGRATION_NOTES.md).
   Vocabulary & Learning, the audio and text of completed dictations are kept in
   `~/Library/Application Support/Lexomorph/Learning` (at most 3 GB and 180
   days, readable only by your account) and a personal copy of the speech
-  model's small layers is trained from them on your Mac. Nothing is uploaded or
-  synced. Nothing is recorded while a password field is active. A trained model
+  model's small layers is trained from them on your Mac. The recordings
+  are never uploaded. Two further switches send something, both off by default: the learned
+  layers (about 7 MB, no audio or text) can go to your Lexomorph account for your other
+  devices, stored there unencrypted, and the text of kept dictations can go to a
+  server you enter yourself, whose model then checks them. Nothing is recorded while a password field is active. A trained model
   may remember words you dictated, so treat it as personal data too. Turning the
   switch off stops recording and learning; "Delete All…" erases the recordings
   and the personal model.

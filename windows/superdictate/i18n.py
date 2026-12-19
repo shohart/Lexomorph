@@ -732,6 +732,18 @@ _STRINGS: dict[str, tuple[str, str]] = {
         "Запоминать регулярные исправления, которые вы вносите сразу после вставки.",
         "Remember recurring corrections you make right after dictation is inserted.",
     ),
+    "settings_personal_model": (
+        "Личная модель распознавания с другого устройства",
+        "Personal recognition model from another device",
+    ),
+    "settings_personal_model_hint": (
+        "Модель речи учится на ваших диктовках на другом устройстве (пока это Mac) и приходит "
+        "сюда через аккаунт Lexomorph. Здесь диктовки не записываются. Нужны вход в аккаунт и "
+        "модель речи GigaAM v3 на процессоре, на NPU личная модель не работает.",
+        "The speech model learns from your dictations on another device (a Mac for now) and comes "
+        "here through your Lexomorph account. Dictations are not recorded here. Needs a signed-in "
+        "account and the GigaAM v3 speech model on the CPU; the NPU cannot use a personal model.",
+    ),
 
     "stats_period_today": ("Сегодня", "Today"),
     "stats_period_7d": ("7 дней", "7 days"),

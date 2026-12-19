@@ -74,6 +74,15 @@ final class Settings: @unchecked Sendable {
     private static let keyDidMigrateTranscriptCorrectionsToSQLite = "did_migrate_transcript_corrections_to_sqlite_v1"
     private static let keyAutoLearnVocabularyEnabled = "auto_learn_vocabulary_enabled_v1"
     private static let keyPersonalLearningEnabled = "personal_learning_enabled_v1"
+    private static let keyPersonalModelReceive = "personal_model_receive_v1"
+    private static let keyPersonalModelShared = "personal_model_shared_v1"
+    private static let keyPersonalModelClaimPending = "personal_model_claim_pending_v1"
+    private static let keyPersonalModelWithdrawPending = "personal_model_withdraw_pending_v1"
+    private static let keyPersonalModelLearnerName = "personal_model_learner_name_v1"
+    private static let keyLearningTeacherIsServer = "learning_teacher_is_server_v1"
+    private static let keyLearningTeacherBaseURL = "learning_teacher_base_url_v1"
+    private static let keyLearningTeacherAPIKey = "learning_teacher_api_key_v1"
+    private static let keyLearningTeacherModelName = "learning_teacher_model_name_v1"
     private static let keyAsrHotwordsEnabled = "asr_hotwords_enabled_v1"
     private static let keyAsrHotwordsStrength = "asr_hotwords_strength_v1"
     // Account sync of the vocabulary (spec vocabulary-hygiene-and-sync §4.1).
@@ -921,10 +930,74 @@ final class Settings: @unchecked Sendable {
 
     /// Keep dictations on this Mac and let the speech model learn from their
     /// corrections (PersonalLearning.swift). Off until the user turns it on;
-    /// off also means the original model is used. Per machine: never synced.
+    /// off also means the original model is used, unless a personal one comes
+    /// from another device. The choice is per machine and never synced.
     var personalLearningEnabled: Bool {
         get { defaults.object(forKey: Self.keyPersonalLearningEnabled) as? Bool ?? false }
         set { defaults.set(newValue, forKey: Self.keyPersonalLearningEnabled) }
+    }
+
+    /// Learn here, use what another device of the account learned, or neither.
+    var personalModelMode: PersonalModelMode {
+        get { personalLearningEnabled ? .learn : defaults.bool(forKey: Self.keyPersonalModelReceive) ? .receive : .off }
+        set {
+            if newValue == .learn, personalModelMode != .learn, personalModelShared { personalModelClaimPending = true }
+            personalLearningEnabled = newValue == .learn
+            defaults.set(newValue == .receive, forKey: Self.keyPersonalModelReceive)
+        }
+    }
+
+    /// The learning device sends its model to the account. Off by default;
+    /// turning it off also removes the model from the server.
+    var personalModelShared: Bool {
+        get { defaults.bool(forKey: Self.keyPersonalModelShared) }
+        set {
+            guard newValue != personalModelShared else { return }
+            defaults.set(newValue, forKey: Self.keyPersonalModelShared)
+            personalModelClaimPending = newValue
+            if !newValue { personalModelWithdrawPending = true }
+        }
+    }
+
+    /// The user chose this device to learn; the server has not been told yet.
+    var personalModelClaimPending: Bool {
+        get { defaults.bool(forKey: Self.keyPersonalModelClaimPending) }
+        set { defaults.set(newValue, forKey: Self.keyPersonalModelClaimPending) }
+    }
+
+    /// The model must go from the server; kept until the server confirms.
+    var personalModelWithdrawPending: Bool {
+        get { defaults.bool(forKey: Self.keyPersonalModelWithdrawPending) }
+        set { defaults.set(newValue, forKey: Self.keyPersonalModelWithdrawPending) }
+    }
+
+    /// The device the received model comes from, for display.
+    var personalModelLearnerName: String {
+        get { defaults.string(forKey: Self.keyPersonalModelLearnerName) ?? "" }
+        set { defaults.set(newValue, forKey: Self.keyPersonalModelLearnerName) }
+    }
+
+    /// Who checks the kept dictations before learning: the corrector that
+    /// worked on them anyway, or a server of the user's choice.
+    var learningTeacherIsServer: Bool {
+        get { defaults.bool(forKey: Self.keyLearningTeacherIsServer) }
+        set { defaults.set(newValue, forKey: Self.keyLearningTeacherIsServer) }
+    }
+
+    var learningTeacherBaseURL: String {
+        get { defaults.string(forKey: Self.keyLearningTeacherBaseURL) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.keyLearningTeacherBaseURL) }
+    }
+
+    /// Stored like llmCustomAPIKey, see there.
+    var learningTeacherAPIKey: String {
+        get { defaults.string(forKey: Self.keyLearningTeacherAPIKey) ?? "" }
+        set { defaults.set(newValue, forKey: Self.keyLearningTeacherAPIKey) }
+    }
+
+    var learningTeacherModelName: String {
+        get { defaults.string(forKey: Self.keyLearningTeacherModelName) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.keyLearningTeacherModelName) }
     }
 
     /// Bias the speech model toward vocabulary terms (spec asr-hotwords §8).

@@ -272,19 +272,7 @@ extension LexomorphControlPanelApp {
             ))
         }
 
-        vocabRows.append(toggleRow(
-            title: t("Обучать распознавание на моих диктовках", "Let recognition learn from my dictations"),
-            detail: t("Когда Mac свободен, модель речи сама учится на исправлениях корректора и ваших правках. Для этого записи голоса хранятся на этом Mac (до 3 ГБ и 180 дней) и никуда не отправляются.",
-                      "When the Mac is idle, the speech model learns from the corrector's fixes and your edits. Voice recordings are kept on this Mac for that (up to 3 GB and 180 days) and are never sent anywhere."),
-            isOn: draft.personalLearningEnabled,
-            action: #selector(togglePersonalLearningSetting(_:)),
-            hint: t("Если выключить, записи больше не сохраняются, обучение останавливается и работает исходная модель. Учится только модель речи GigaAM v3.",
-                    "When off, nothing is recorded, learning stops, and the original model is used. Only the GigaAM v3 speech model can learn.")
-        ))
-        let learningUsage = LearningStore.usage()
-        if draft.personalLearningEnabled || learningUsage.count > 0 {
-            vocabRows.append(personalLearningStatusRow(usage: learningUsage, enabled: draft.personalLearningEnabled))
-        }
+        vocabRows.append(contentsOf: personalModelRows(draft))
 
         let vocabCard = settingsCard(
             title: t("Словарь и обучение", "Vocabulary & Learning"),
@@ -324,12 +312,118 @@ extension LexomorphControlPanelApp {
         return stack
     }
 
+    /// Read from the settings, not the draft: the agent changes the mode too,
+    /// when another device takes over the learning.
+    private func personalModelRows(_ draft: ControlPanelSettingsDraft) -> [NSView] {
+        let mode = settings.personalModelMode
+        shownPersonalModelMode = mode
+        var rows = [popupRow(
+            title: t("Личная модель распознавания", "Personal recognition model"),
+            detail: {
+                switch mode {
+                case .off:
+                    return t("Модель речи может учиться на исправлениях ваших диктовок. Учит одно устройство, лучше самое мощное, остальные получают готовый результат.",
+                             "The speech model can learn from the corrections of your dictations. One device learns, best the most powerful one; the others get the result.")
+                case .learn:
+                    return t("Когда Mac свободен, модель речи учится на исправлениях корректора и ваших правках. Записи голоса хранятся на этом Mac (до 3 ГБ и 180 дней) и никуда не отправляются.",
+                             "When the Mac is idle, the speech model learns from the corrector's fixes and your edits. Voice recordings stay on this Mac (up to 3 GB and 180 days) and are never sent anywhere.")
+                case .receive:
+                    return t("Модель приходит через аккаунт с устройства, которое учится. Диктовки на этом Mac не записываются.",
+                             "The model comes through your account from the device that learns. Dictations are not recorded on this Mac.")
+                }
+            }(),
+            selectedValue: mode.rawValue,
+            options: [
+                (t("Выключена", "Off"), PersonalModelMode.off.rawValue),
+                (t("Обучать на этом устройстве", "Learn on this device"), PersonalModelMode.learn.rawValue),
+                (t("Получать с другого устройства", "Get from another device"), PersonalModelMode.receive.rawValue),
+            ],
+            action: #selector(selectPersonalModelMode(_:))
+        )]
+        let usage = LearningStore.usage()
+        switch mode {
+        case .off:
+            if usage.count > 0 { rows.append(personalLearningStatusRow(usage: usage, enabled: false)) }
+        case .receive:
+            rows.append(panelLabel(receivedModelStatus(), size: 11.5, color: .secondaryLabelColor))
+            if usage.count > 0 { rows.append(personalLearningStatusRow(usage: usage, enabled: false)) }
+        case .learn:
+            rows.append(personalLearningStatusRow(usage: usage, enabled: true))
+            if vocabularySync.isSignedIn {
+                rows.append(toggleRow(
+                    title: t("Передавать модель на мои другие устройства", "Send the model to my other devices"),
+                    detail: t("Через аккаунт Lexomorph уходит только выученное, около 7 МБ, без голоса и текста диктовок. Модель может помнить фамилии и термины из них. Если выключить, она удалится с сервера.",
+                              "Only what was learned goes through your Lexomorph account, about 7 MB, without voice or text. The model may remember names and terms from your dictations. Turning this off removes it from the server."),
+                    isOn: settings.personalModelShared,
+                    action: #selector(togglePersonalModelShared(_:)),
+                    hint: t("Учится только одно устройство аккаунта. Если обучение уже идёт на другом, оно перейдёт сюда.",
+                            "Only one device of the account learns. If another one does now, the learning moves here.")
+                ))
+            }
+            rows.append(popupRow(
+                title: t("Кто проверяет диктовки", "Who checks the dictations"),
+                detail: settings.learningTeacherIsServer
+                    ? t("Перед обучением текст сохранённых диктовок отправляется на указанный сервер. Голос не отправляется. На скорость диктовки это не влияет.",
+                        "Before learning, the text of the kept dictations is sent to this server. The voice is not. Dictation speed is not affected.")
+                    : t("Учат исправления YandexGPT, если коррекция работает на нём, и ваши собственные правки.",
+                        "The fixes of YandexGPT teach, when it is your corrector, and so do your own edits."),
+                selectedValue: settings.learningTeacherIsServer ? "server" : "corrector",
+                options: [
+                    (t("Локальный корректор", "The local corrector"), "corrector"),
+                    (t("Модель на сервере", "A model on a server"), "server"),
+                ],
+                action: #selector(selectLearningTeacher(_:))
+            ))
+            if settings.learningTeacherIsServer { rows.append(learningTeacherRows(draft)) }
+        }
+        return rows
+    }
+
+    private func receivedModelStatus() -> String {
+        guard vocabularySync.isSignedIn else {
+            return t("Войдите в аккаунт на вкладке «Главная», чтобы получать модель.", "Sign in on the Overview tab to get the model.")
+        }
+        guard settings.speechModelProfile.productionProfile.onnxModelID == GIGAAM_V3_ONNX_MODEL_ID else {
+            return t("Личная модель работает только с моделью речи GigaAM v3.", "The personal model works only with the GigaAM v3 speech model.")
+        }
+        let from = settings.personalModelLearnerName
+        guard let personal = PersonalModel.manifest(PersonalModel.directory)?["personal"] as? [String: Any] else {
+            return from.isEmpty ? t("Модели пока нет: ни одно устройство её не передало.", "No model yet: no device has sent one.")
+                : t("Учится «\(from)», готовой модели пока нет.", "\"\(from)\" is learning; no model yet.")
+        }
+        let day = (personal["created_at"] as? String).map { String($0.prefix(10)) } ?? ""
+        return from.isEmpty ? t("Личная модель от \(day)", "Personal model from \(day)")
+            : t("Личная модель от \(day), учится «\(from)»", "Personal model from \(day), learned on \"\(from)\"")
+    }
+
+    private func learningTeacherRows(_ draft: ControlPanelSettingsDraft) -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        for row in [
+            endpointFieldRow(title: t("Базовый URL (OpenAI-совместимый)", "Base URL (OpenAI-compatible)"),
+                             placeholder: "http://192.168.1.10:8080", value: draft.learningTeacherBaseURL,
+                             tag: Self.learningTeacherBaseURLFieldTag, secure: false),
+            endpointFieldRow(title: t("API-ключ (необязательно)", "API key (optional)"), placeholder: "",
+                             value: draft.learningTeacherAPIKey, tag: Self.learningTeacherAPIKeyFieldTag, secure: true),
+            endpointFieldRow(title: t("Имя модели", "Model name"), placeholder: "", value: draft.learningTeacherModelName,
+                             tag: Self.learningTeacherModelNameFieldTag, secure: false),
+        ] {
+            container.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
+        }
+        return container
+    }
+
     private func personalLearningStatusRow(usage: (count: Int, bytes: Int64), enabled: Bool) -> NSView {
         let status = LearningStatus.load()
         var lines = [t("Записей: \(usage.count) · \(usage.bytes / 1_048_576) МБ", "Recordings: \(usage.count) · \(usage.bytes / 1_048_576) MB")]
         let percent = Int(status.fraction * 100)
         if status.running {
-            lines.append(t("идёт обучение, \(percent)%", "learning, \(percent)%"))
+            lines.append(status.stage == "teaching"
+                ? t("сервер проверяет диктовки, \(percent)%", "the server is checking dictations, \(percent)%")
+                : t("идёт обучение, \(percent)%", "learning, \(percent)%"))
         } else if let learnedAt = status.learnedAt {
             let day = DateFormatter.localizedString(from: learnedAt, dateStyle: .short, timeStyle: .short)
             lines.append(t("личная модель от \(day)", "personal model from \(day)"))
@@ -340,6 +434,8 @@ extension LexomorphControlPanelApp {
             case "no_improvement", "would_spoil_other_words":
                 lines.append(t("последняя попытка не дала улучшения и отброшена", "the last attempt brought no improvement and was dropped"))
             case "cancelled": break
+            case "teacher_unavailable":
+                lines.append(t("сервер проверки не отвечает, попытка повторится", "the checking server does not answer, will try again"))
             default: lines.append(t("последняя попытка не удалась, подробности в журнале", "the last attempt failed, see the log"))
             }
         }

@@ -393,7 +393,7 @@ struct VocabularySyncClient: Sendable {
         return URLSession(configuration: config)
     }
 
-    private func send(_ request: URLRequest) async throws -> (Data, Int) {
+    func send(_ request: URLRequest) async throws -> (Data, Int) {
         let session = session()
         defer { session.finishTasksAndInvalidate() }
         do {
@@ -407,7 +407,7 @@ struct VocabularySyncClient: Sendable {
         }
     }
 
-    private func jsonRequest(_ path: String, method: String, token: String?, body: Data?) -> URLRequest {
+    func jsonRequest(_ path: String, method: String, token: String?, body: Data?) -> URLRequest {
         var request = URLRequest(url: endpoint(path))
         request.httpMethod = method
         request.timeoutInterval = timeout
@@ -551,6 +551,16 @@ actor VocabularySyncEngine {
         throw VocabularySyncFailure.busy
     }
 
+    /// `body` with no other pass running, here or in the other process.
+    func exclusively<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        await acquire()
+        defer { release() }
+        let lock = try await acquireFileLock()
+        defer { releaseFileLock(lock) }
+        settings.refreshFromDisk()
+        return try await body()
+    }
+
     private func releaseFileLock(_ fd: Int32?) {
         guard let fd else { return }
         flock(fd, LOCK_UN)
@@ -570,6 +580,9 @@ actor VocabularySyncEngine {
         let previous = settings.vocabularySyncEmail
         if !previous.isEmpty, previous != auth.email {
             tokenStore.removeToken(for: previous)
+            // The consent was for the other account.
+            settings.personalModelShared = false
+            settings.personalModelWithdrawPending = false
         }
         try tokenStore.setToken(auth.token, for: auth.email)
         settings.vocabularySyncEmail = auth.email
@@ -973,6 +986,8 @@ final class VocabularySyncCoordinator {
     private var nextAutomaticAttempt = Date.distantPast
     private(set) var isSyncing = false
     private var started = false
+    /// The agent's: the personal speech model after each pass (PersonalModelSync.swift).
+    var onPersonalModelSynced: ((PersonalModelSyncOutcome) -> Void)?
 
     init(settings: Settings, role: Role) {
         self.settings = settings
@@ -1064,6 +1079,7 @@ final class VocabularySyncCoordinator {
                     SETTINGS_LIVE_CHANGED_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
             }
             log("vocabulary sync: \(trigger) pass ok")
+            syncPersonalModel()
             return nil
         } catch let failure as VocabularySyncFailure {
             if failure.isTransient {
@@ -1074,6 +1090,19 @@ final class VocabularySyncCoordinator {
             return failure
         } catch {
             return .server
+        }
+    }
+
+    /// A failure waits for the next periodic pass.
+    func syncPersonalModel() {
+        guard role == .agent, engine.isSignedIn else { return }
+        Task {
+            do {
+                let outcome = try await engine.syncPersonalModel()
+                if outcome != PersonalModelSyncOutcome() { onPersonalModelSynced?(outcome) }
+            } catch {
+                log("personal model: sync failed (\(error))")
+            }
         }
     }
 

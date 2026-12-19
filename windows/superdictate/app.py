@@ -31,7 +31,7 @@ from typing import Optional
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
-from . import (asr, audio, dictation_trace, edit_watch, focus_target, hardware, i18n, incremental, inject, system,
+from . import (asr, audio, dictation_trace, edit_watch, focus_target, hardware, i18n, incremental, inject, personal_model, system,
                recording_flow,
                textproc, transcription, vocabulary_hygiene)
 from .history import History, HistoryEntry, UsageStats
@@ -176,10 +176,12 @@ class DictationController(QObject):
         self.pref_sync = PrefSync(settings)
         for store in (self.prompts, self.filler_sync, self.pref_sync):
             store.add_listener(self._on_synced_setting_changed)
+        self._personal_model_receive = settings.personal_model_receive
         self.vocabulary_sync = VocabularySync(
             self.corrections, settings, on_status=self.vocabulary_sync_status.emit,
             styles=self.styles, usage=self.usage, prompts=self.prompts,
-            fillers=self.filler_sync, prefs=self.pref_sync)
+            fillers=self.filler_sync, prefs=self.pref_sync,
+            personal_model=personal_model.PersonalModelSync(settings, self._apply_personal_model))
         # Post-processing hosts are started lazily, on the first dictation
         # that actually needs one — a multi-GB model must not be loaded at
         # launch for a feature the user may never turn on.
@@ -385,6 +387,7 @@ class DictationController(QObject):
             log.warning("Speech backend is set to the NPU, but none was found; using the CPU")
             backend = asr.BACKEND_CPU
         model = asr.SpeechModel(profile=self.settings.speech_model_profile, backend=backend)
+        model.set_personal_directory(personal_model.active_directory(self.settings))
         self._model = model
 
         def on_progress(progress: asr.Progress) -> None:
@@ -452,6 +455,12 @@ class DictationController(QObject):
         # (or none): load it now rather than on the next dictation.
         self._warm_up_correction()
         self._warm_up_punctuation()
+        if self._personal_model_receive != self.settings.personal_model_receive:
+            self._personal_model_receive = self.settings.personal_model_receive
+            # What is already here is used at once; the account is asked for news.
+            threading.Thread(target=self._apply_personal_model, name="personal-model", daemon=True).start()
+            if self.vocabulary_sync.signed_in:
+                self.vocabulary_sync.request_sync(0.0)
         self.settings_applied.emit()
 
     def _sound_idle_seconds(self) -> Optional[float]:
@@ -500,6 +509,16 @@ class DictationController(QObject):
     def _on_custom_styles_changed(self, _kind: str) -> None:
         self._apply_style_hotkeys()
         self.listener.reset_state()
+
+    def _apply_personal_model(self) -> None:
+        """Load the personal or the original speech model, whichever is due.
+        Blocking; called from the sync thread or a thread of its own."""
+        try:
+            if self._model is not None:
+                self._model.set_personal_directory(personal_model.active_directory(self.settings))
+            personal_model.remove_unused(self.settings)
+        except Exception:
+            log.exception("Cannot switch the speech model")
 
     def reload_model(self) -> None:
         """Swap weights or compute device without restarting the app."""

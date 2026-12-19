@@ -45,6 +45,13 @@ servers interoperate cleanly:
   Every device writes only its own rows as absolute per-day values, so a
   re-push is idempotent and nothing is double counted; LWW on `updated_at`.
 
+Personal speech model: one device of the account learns, the others only use
+what it learned. `/v1/speech-model` keeps the name of the learning device and
+its latest result (table `speech_models`, one opaque file of about 7 MB per
+account), apart from the collections and their `revision`. Only the learning
+device may replace or delete the file; the device that claimed the role last
+has it. No voice and no text of dictations ever comes here.
+
 Storage: one SQLite file (WAL). Runs behind Caddy, which terminates TLS.
 """
 
@@ -63,7 +70,8 @@ import unicodedata
 from contextlib import asynccontextmanager, contextmanager
 from typing import Iterator, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -99,6 +107,7 @@ MIN_PASSWORD = 8
 AUTH_FAIL_LIMIT = 10
 AUTH_FAIL_LIMIT_IP = 50
 AUTH_FAIL_WINDOW = 15 * 60
+MAX_SPEECH_MODEL_BYTES = int(os.environ.get("VOCAB_SYNC_MAX_SPEECH_MODEL_BYTES", str(16 << 20)))
 SCRYPT = dict(n=2**14, r=8, p=1, dklen=32)
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,63}$")
 
@@ -111,6 +120,7 @@ CAPABILITIES = (
     "fillers",
     "prefs",
     "usage",
+    "speech_model",
 )
 
 _BOOL_VALUES = frozenset({"true", "false"})
@@ -261,6 +271,15 @@ CREATE TABLE IF NOT EXISTS usage_days (
     PRIMARY KEY (account_id, day, device)
 );
 CREATE INDEX IF NOT EXISTS idx_usage_days_revision ON usage_days (account_id, revision);
+CREATE TABLE IF NOT EXISTS speech_models (
+    account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    learner TEXT,
+    learner_name TEXT,
+    base TEXT,
+    sha256 TEXT,
+    uploaded_at REAL,
+    file BLOB
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id INTEGER NOT NULL,
@@ -622,6 +641,107 @@ def sign_out(authorization: str = Header("")) -> Response:
     _, _, token = authorization.partition(" ")
     with write_tx() as conn:
         conn.execute("DELETE FROM tokens WHERE token_hash = ?", (_token_hash(token),))
+    return Response(status_code=204)
+
+
+# --- personal speech model -----------------------------------------------------
+
+class SpeechLearner(BaseModel):
+    device: str = Field(..., min_length=1, max_length=64)
+    name: str = Field("", max_length=100)
+
+    @model_validator(mode="after")
+    def _check(self):
+        _no_controls(self.device, "device")
+        _no_controls(self.name, "name")
+        return self
+
+
+class SpeechModelInfo(BaseModel):
+    base: str
+    sha256: str
+    size: int
+    uploaded_at: float
+
+
+class SpeechModelState(BaseModel):
+    learner: Optional[SpeechLearner] = None
+    model: Optional[SpeechModelInfo] = None
+
+
+def _speech_state(conn: sqlite3.Connection, account_id: int) -> SpeechModelState:
+    row = conn.execute("SELECT learner, learner_name, base, sha256, uploaded_at, length(file) AS size"
+                       " FROM speech_models WHERE account_id = ?", (account_id,)).fetchone()
+    if row is None:
+        return SpeechModelState()
+    return SpeechModelState(
+        learner=SpeechLearner(device=row["learner"], name=row["learner_name"] or "") if row["learner"] else None,
+        model=SpeechModelInfo(base=row["base"], sha256=row["sha256"], size=row["size"],
+                              uploaded_at=row["uploaded_at"]) if row["sha256"] else None)
+
+
+def _require_learner(conn: sqlite3.Connection, account_id: int, device: str) -> None:
+    row = conn.execute("SELECT learner FROM speech_models WHERE account_id = ?", (account_id,)).fetchone()
+    if row is None or row["learner"] != device:
+        raise HTTPException(409, "another device is learning")
+
+
+@app.get("/v1/speech-model", response_model=SpeechModelState)
+def speech_model_state(account_id: int = Depends(current_account)) -> SpeechModelState:
+    with db() as conn:
+        return _speech_state(conn, account_id)
+
+
+@app.put("/v1/speech-model/learner", response_model=SpeechModelState)
+def claim_speech_learner(body: SpeechLearner, account_id: int = Depends(current_account)) -> SpeechModelState:
+    """The caller becomes the learning device. The stored model stays until it uploads its own."""
+    with write_tx() as conn:
+        conn.execute("INSERT INTO speech_models (account_id, learner, learner_name) VALUES (?, ?, ?)"
+                     " ON CONFLICT(account_id) DO UPDATE SET learner = excluded.learner,"
+                     " learner_name = excluded.learner_name", (account_id, body.device, body.name))
+        return _speech_state(conn, account_id)
+
+
+@app.get("/v1/speech-model/file")
+def download_speech_model(account_id: int = Depends(current_account)) -> Response:
+    with db() as conn:
+        row = conn.execute("SELECT file, sha256 FROM speech_models WHERE account_id = ?", (account_id,)).fetchone()
+    if row is None or row["file"] is None:
+        raise HTTPException(404, "no model")
+    return Response(row["file"], media_type="application/octet-stream", headers={"X-Sha256": row["sha256"]})
+
+
+def _store_speech_model(account_id: int, device: str, base: str, digest: str, data: bytes) -> SpeechModelState:
+    with write_tx() as conn:
+        _require_learner(conn, account_id, device)
+        conn.execute("UPDATE speech_models SET base = ?, sha256 = ?, uploaded_at = ?, file = ? WHERE account_id = ?",
+                     (base, digest, time.time(), data, account_id))
+        return _speech_state(conn, account_id)
+
+
+@app.put("/v1/speech-model/file", response_model=SpeechModelState)
+async def upload_speech_model(request: Request,
+                              device: str = Query(..., min_length=1, max_length=64),
+                              base: str = Query(..., pattern=r"^[A-Za-z0-9._-]{1,64}$"),
+                              sha256: str = Query(..., pattern=r"^[0-9a-f]{64}$"),
+                              account_id: int = Depends(current_account)) -> SpeechModelState:
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_SPEECH_MODEL_BYTES:
+            raise HTTPException(413, "model too large")
+    if not data or hashlib.sha256(data).hexdigest() != sha256:
+        raise HTTPException(422, "checksum mismatch")
+    return await run_in_threadpool(_store_speech_model, account_id, device, base, sha256, bytes(data))
+
+
+@app.delete("/v1/speech-model", status_code=204, response_class=Response)
+def delete_speech_model(device: str = Query(..., min_length=1, max_length=64),
+                        account_id: int = Depends(current_account)) -> Response:
+    """The learning device withdraws its model and gives the role up."""
+    with write_tx() as conn:
+        _require_learner(conn, account_id, device)
+        conn.execute("DELETE FROM speech_models WHERE account_id = ?", (account_id,))
     return Response(status_code=204)
 
 

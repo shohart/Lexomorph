@@ -97,6 +97,11 @@ enum LexomorphSelfTest {
             return runSuite("llm-prompt-dump", dumpCorrectionPrompt)
         case "personal-learning":
             return runSuite("personal-learning", testPersonalLearning)
+        case "learning-teacher":
+            return runSuite("learning-teacher", testLearningTeacher)
+        case "personal-model-sync":
+            // Needs a local server/vocab-sync at SD_VOCAB_SYNC_TEST_URL.
+            return runSuite("personal-model-sync", testPersonalModelSync)
         case "dev-version-order":
             return runSuite("dev-version-order", testDevVersionOrder)
         case "correction-while-recording":
@@ -7276,7 +7281,7 @@ enum LexomorphSelfTest {
         var result: Result<T, Error>?
     }
 
-    private static func runParakeetEngineSynchronously<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
+    static func runParakeetEngineSynchronously<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
         let semaphore = DispatchSemaphore(value: 0)
         let box = ParakeetSyncBridgeBox<T>()
         Task {
