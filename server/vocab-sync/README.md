@@ -29,7 +29,7 @@ account and sync model.
   `PUT|GET /v1/speech-model/file`, `DELETE /v1/speech-model?device=`. One file
   per account, cap `VOCAB_SYNC_MAX_SPEECH_MODEL_BYTES`=16 MiB, replaced only by
   the account's learning device. The Caddy vhost needs `request_body max_size`
-  of 20MB (it was 2MB).
+  of 20MB for `/v1/speech-model/file` (2MB is enough for the rest).
 - Only `entries` changes are written to `events`; all other collections never
   enter `events`.
 - `GET /healthz` returns `{"ok": true, "capabilities": [...]}` so clients and

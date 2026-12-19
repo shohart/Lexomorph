@@ -16,7 +16,7 @@ import Foundation
 import IOKit.ps
 
 let LEARNING_RUN_NOW_NOTIFICATION = Notification.Name("com.local.lexomorph.learning-run-now")
-let LEARNING_DATA_DELETED_NOTIFICATION = Notification.Name("com.local.lexomorph.learning-data-deleted")
+let LEARNING_DATA_CHANGED_NOTIFICATION = Notification.Name("com.local.lexomorph.learning-data-changed")
 
 /// What each stage made of a dictation.
 struct PostprocessedText: Sendable {
@@ -53,6 +53,13 @@ enum LearningStore {
 
     static func recordingsDirectory() throws -> URL {
         try privateDirectory(directory().appendingPathComponent("Recordings", isDirectory: true))
+    }
+
+    static func correctorFixesURL() throws -> URL {
+        #if DEBUG
+        if let testRoot { return testRoot.appendingPathComponent("corrector-fixes.json") }
+        #endif
+        return try CorrectorFixes.fileURL()
     }
 
     static func privateDirectory(_ url: URL) throws -> URL {
@@ -223,6 +230,15 @@ enum CorrectorFixes {
         all.removeAll { key($0.heard) == key(fix.heard) || (undone && key($0.wanted) == key(fix.corrector)) }
         if !undone { all.append(fix) }
         guard let data = try? JSONEncoder().encode(Array(all.suffix(limit))) else { return }
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// Fixes from a learning profile. A fix made here wins.
+    static func merge(_ fixes: [CorrectorFix], into url: URL) {
+        let own = load(from: url), known = Set(own.map { key($0.heard) })
+        let new = fixes.filter { !known.contains(key($0.heard)) }
+        guard !new.isEmpty, let data = try? JSONEncoder().encode(Array((new + own).suffix(limit))) else { return }
         try? data.write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }

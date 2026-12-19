@@ -356,8 +356,8 @@ extension LexomorphControlPanelApp {
                               "Only what was learned goes through your Lexomorph account, about 7 MB, without voice or text. The model may remember names and terms from your dictations. Turning this off removes it from the server."),
                     isOn: settings.personalModelShared,
                     action: #selector(togglePersonalModelShared(_:)),
-                    hint: t("Учится только одно устройство аккаунта. Если обучение уже идёт на другом, оно перейдёт сюда.",
-                            "Only one device of the account learns. If another one does now, the learning moves here.")
+                    hint: t("Учится только одно устройство аккаунта. Если сейчас учится другое, это заменит его.",
+                            "Only one device of the account learns. If another one does now, this one replaces it.")
                 ))
             }
             rows.append(popupRow(
@@ -376,7 +376,31 @@ extension LexomorphControlPanelApp {
             ))
             if settings.learningTeacherIsServer { rows.append(learningTeacherRows(draft)) }
         }
+        let hasModel = PersonalModel.manifest(PersonalModel.directory) != nil && !PersonalModel.isReceived(PersonalModel.directory)
+        if mode == .learn || usage.count > 0 || hasModel {
+            rows.append(learningProfileRow(canSave: usage.count > 0 || hasModel, canLoad: mode == .learn))
+        }
         return rows
+    }
+
+    private func learningProfileRow(canSave: Bool, canLoad: Bool) -> NSView {
+        let text = learningProfileBusy ? t("Профиль обучения: идёт работа с файлом…", "Learning profile: working on the file…")
+            : t("Профиль обучения: записи и модель", "Learning profile: recordings and model")
+        let label = panelLabel(text, size: 11.5, color: .secondaryLabelColor)
+        label.toolTip = t("Один файл, с которым другой компьютер продолжит обучение, а не начнёт заново.",
+                          "One file with which another computer goes on learning instead of starting over.")
+        let row = NSStackView(views: [
+            label, NSView(),
+            panelButton(t("Сохранить профиль…", "Save Profile…"), action: #selector(saveLearningProfile(_:)),
+                        enabled: canSave && !learningProfileBusy),
+            panelButton(t("Загрузить профиль…", "Load Profile…"), action: #selector(loadLearningProfile(_:)),
+                        enabled: canLoad && !learningProfileBusy && !LearningStatus.load().running,
+                        toolTip: canLoad ? nil : t("Сначала включите «Обучать на этом устройстве».", "Turn on \"Learn on this device\" first.")),
+        ])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
     }
 
     private func receivedModelStatus() -> String {

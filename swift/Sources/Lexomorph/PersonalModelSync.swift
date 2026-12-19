@@ -73,7 +73,7 @@ struct PersonalModelPackage: Equatable {
     }
 
     /// Builds a complete model folder around this device's own encoder.
-    func install(base: URL, to target: URL) throws {
+    func install(base: URL, to target: URL, received: Bool = true) throws {
         let files = FileManager.default
         guard var manifest = PersonalModel.manifest(base), manifest["revision"] as? String == header.base,
               var entries = manifest["files"] as? [String: [String: Any]] else {
@@ -94,7 +94,9 @@ struct PersonalModelPackage: Equatable {
             entries[role] = ["path": name, "size": file.size, "sha256": file.sha256]
         }
         manifest["files"] = entries
-        manifest["personal"] = ["lessons": header.lessons, "created_at": header.createdAt, "received": true] as [String: Any]
+        var personal: [String: Any] = ["lessons": header.lessons, "created_at": header.createdAt]
+        if received { personal["received"] = true }
+        manifest["personal"] = personal
         try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])
             .write(to: incoming.appendingPathComponent("manifest.json"))
         if files.fileExists(atPath: target.path) { try files.removeItem(at: target) }
@@ -247,6 +249,16 @@ extension VocabularySyncEngine {
         }
     }
 
+    /// What learning with sharing turned on here would take over: the name of
+    /// the other device that learns now, nil when there is none.
+    func otherSpeechLearner() async throws -> String? {
+        guard let token = tokenStore.token(for: settings.vocabularySyncEmail) else { return nil }
+        let client = VocabularySyncClient(baseURL: settings.vocabularySyncServerURL, timeout: 5)
+        guard let learner = try await client.speechModelState(token: token)?.learner,
+              learner.device != settings.usageSyncDeviceID else { return nil }
+        return learner.name
+    }
+
     private static func deviceName() -> String {
         String((Host.current().localizedName ?? "Mac").unicodeScalars.filter { $0.properties.generalCategory != .control }.prefix(100).map(Character.init))
     }
@@ -351,6 +363,11 @@ func testPersonalModelSync() throws {
     try check(try laptop.sync().modelChanged && laptop.decoder == "THREE", "and is once the base fits")
 
     // The role moves to the laptop, and the first device steps back by itself.
+    func otherLearner(_ device: Device) throws -> String? {
+        let engine = device.engine
+        return try LexomorphSelfTest.runParakeetEngineSynchronously { try await engine.otherSpeechLearner() }
+    }
+    try check(try otherLearner(laptop) != nil && otherLearner(strong) == nil, "only the other device is warned")
     laptop.settings.personalModelMode = .learn
     laptop.settings.personalModelShared = true
     _ = try laptop.sync()

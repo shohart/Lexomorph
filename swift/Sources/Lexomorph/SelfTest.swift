@@ -97,6 +97,8 @@ enum LexomorphSelfTest {
             return runSuite("llm-prompt-dump", dumpCorrectionPrompt)
         case "personal-learning":
             return runSuite("personal-learning", testPersonalLearning)
+        case "learning-profile":
+            return runSuite("learning-profile", testLearningProfile)
         case "learning-teacher":
             return runSuite("learning-teacher", testLearningTeacher)
         case "personal-model-sync":

@@ -32,7 +32,8 @@ see [docs/branding/MIGRATION_NOTES.md](docs/branding/MIGRATION_NOTES.md).
   server you enter yourself, whose model then checks them. Nothing is recorded while a password field is active. A trained model
   may remember words you dictated, so treat it as personal data too. Turning the
   switch off stops recording and learning; "Delete All…" erases the recordings
-  and the personal model.
+  and the personal model. "Save Profile…" writes them to a file you choose: it holds your
+  voice and the text of dictations, unencrypted.
 - **Fixes for the corrector** you make right after insertion are kept in
   `corrector-fixes.json` (macOS).
 - **Diagnostic logs** are in `~/Library/Logs/Lexomorph-*` (macOS). They are

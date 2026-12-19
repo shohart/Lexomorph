@@ -553,8 +553,8 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                            name: LEARNING_RUN_NOW_NOTIFICATION,
                            object: nil)
         center.addObserver(self,
-                           selector: #selector(learningDataDeleted(_:)),
-                           name: LEARNING_DATA_DELETED_NOTIFICATION,
+                           selector: #selector(learningDataChanged(_:)),
+                           name: LEARNING_DATA_CHANGED_NOTIFICATION,
                            object: nil)
     }
 
@@ -610,7 +610,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         personalLearning.run()
     }
 
-    @objc private func learningDataDeleted(_ notification: Notification) {
+    @objc private func learningDataChanged(_ notification: Notification) {
         _ = settings.refreshFromDisk()
         personalLearning.settingsChanged()
         reloadSpeechModelWhenIdle()
@@ -656,7 +656,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         center.removeObserver(self, name: HOTKEY_CAPTURE_END_NOTIFICATION, object: nil)
         center.removeObserver(self, name: SETTINGS_LIVE_CHANGED_NOTIFICATION, object: nil)
         center.removeObserver(self, name: LEARNING_RUN_NOW_NOTIFICATION, object: nil)
-        center.removeObserver(self, name: LEARNING_DATA_DELETED_NOTIFICATION, object: nil)
+        center.removeObserver(self, name: LEARNING_DATA_CHANGED_NOTIFICATION, object: nil)
     }
 
     @objc private func externalHotkeyCaptureDidBegin(_ notification: Notification) {

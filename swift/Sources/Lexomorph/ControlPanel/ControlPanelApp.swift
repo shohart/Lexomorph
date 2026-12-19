@@ -37,6 +37,7 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
     var vocabularySyncPasswordInput = ""
     var vocabularySyncBusy = false
     var shownPersonalModelMode: PersonalModelMode?
+    var learningProfileBusy = false
     var vocabularySyncMessage: String?
     weak var vocabularySyncStatusLabel: NSTextField?
 
@@ -1081,12 +1082,122 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
 
     @objc func selectPersonalModelMode(_ sender: NSPopUpButton) {
         guard let raw = sender.selectedItem?.representedObject as? String, let mode = PersonalModelMode(rawValue: raw) else { return }
-        applyLiveSetting({ $0.personalModelMode = mode }, updateDraft: { _ in })
+        let apply = { [self] in applyLiveSetting({ $0.personalModelMode = mode }, updateDraft: { _ in }) }
+        guard mode == .learn, settings.personalModelMode != .learn else { return apply() }
+        if settings.personalModelShared, vocabularySync.isSignedIn { return confirmTakeover(then: apply) }
+        guard PersonalModel.isReceived(PersonalModel.directory) else { return apply() }
+        confirmLearningHere(
+            title: t("Обучение на этом Mac начнётся с нуля", "Learning on this Mac starts from scratch"),
+            text: t("Сейчас здесь работает модель, полученная с другого устройства. Когда этот Mac выучит свою, она заменит полученную. Другие устройства это не затронет.",
+                    "A model from another device works here now. Once this Mac has learned its own, that one replaces it. Other devices are not affected."),
+            then: apply)
+    }
+
+    /// Learning here with sharing on replaces what another device has learned.
+    private func confirmTakeover(then apply: @escaping () -> Void) {
+        Task { @MainActor in
+            let other: String?
+            do {
+                other = try await vocabularySync.engine.otherSpeechLearner()
+            } catch {
+                other = ""  // no answer: better one warning too many
+            }
+            guard let other else { return apply() }
+            confirmLearningHere(
+                title: other.isEmpty ? t("Если обучение уже идёт на другом устройстве, этот Mac его заменит", "If another device is learning, this Mac will replace it")
+                    : t("Сейчас учится «\(other)», этот Mac его заменит", "\"\(other)\" is learning now; this Mac will replace it"),
+                text: t("Прежнее устройство перестанет учиться. Выученная им модель проработает, пока этот Mac не передаст свою, затем пропадёт на всех ваших устройствах. Если у этого Mac уже есть своя модель, замена произойдёт сразу. Записи на прежнем устройстве сохранятся.",
+                        "The other device stops learning. The model it has learned works until this Mac sends its own, then it is gone from all your devices. If this Mac already has its own model, that happens at once. The recordings on the other device stay."),
+                then: apply)
+        }
+    }
+
+    private func confirmLearningHere(title: String, text: String, then apply: () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = text + "\n\n" + t("Чтобы не начинать заново, нажмите «Сохранить профиль…» на прежнем устройстве, а здесь после включения обучения «Загрузить профиль…».",
+                                                  "To go on instead of starting over, press \"Save Profile…\" on the other device and, once learning is on here, \"Load Profile…\".")
+        alert.addButton(withTitle: t("Отмена", "Cancel"))
+        alert.addButton(withTitle: t("Учить здесь", "Learn Here"))
+        if alert.runModal() == .alertSecondButtonReturn { apply() } else { refreshDetailContent(preserveScroll: true) }
     }
 
     @objc func togglePersonalModelShared(_ sender: NSSwitch) {
         let on = sender.state == .on
-        applyLiveSetting({ $0.personalModelShared = on }, updateDraft: { _ in })
+        let apply = { [self] in applyLiveSetting({ $0.personalModelShared = on }, updateDraft: { _ in }) }
+        if on { confirmTakeover(then: apply) } else { apply() }
+    }
+
+    @objc func saveLearningProfile(_ sender: NSButton) {
+        let panel = NSSavePanel()
+        panel.title = t("Сохранить профиль обучения", "Save Learning Profile")
+        panel.message = t("В файле будут записи вашего голоса и текст диктовок без шифрования. Храните его там, где доступ есть только у вас.",
+                          "The file holds recordings of your voice and the text of dictations, unencrypted. Keep it where only you have access.")
+        panel.nameFieldStringValue = "Lexomorph \(VocabularyStore.timestamp().prefix(10)).\(LearningProfile.fileExtension)"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        runProfileTask({ try LearningProfile.export(to: url) }) { [self] _ in
+            showProfileResult(t("Профиль сохранён", "Profile saved"), url.lastPathComponent)
+        }
+    }
+
+    @objc func loadLearningProfile(_ sender: NSButton) {
+        guard !LearningStatus.load().running else { return refreshDetailContent(preserveScroll: true) }
+        let panel = NSOpenPanel()
+        panel.title = t("Загрузить профиль обучения", "Load Learning Profile")
+        panel.message = t("Записи из файла добавятся к здешним. Модель, выученная на этом Mac, останется, полученная с другого устройства заменится.",
+                          "Recordings from the file are added to those here. A model learned on this Mac stays; one received from another device is replaced.")
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        runProfileTask({ try LearningProfile.load(from: url) }) { [self] result in
+            DistributedNotificationCenter.default().postNotificationName(
+                LEARNING_DATA_CHANGED_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
+            var lines = [t("Добавлено записей: \(result.added), уже были: \(result.alreadyHere).", "Recordings added: \(result.added), already here: \(result.alreadyHere).")]
+            switch result.model {
+            case .absent: lines.append(t("Готовой модели в файле нет.", "The file has no finished model."))
+            case .installed: lines.append(t("Модель из файла уже работает.", "The model from the file is in use."))
+            case .keptOwn: lines.append(t("Осталась модель, выученная на этом Mac. Чтобы взять модель из файла, нажмите «Удалить всё…» и загрузите профиль снова.",
+                                          "The model learned on this Mac stays. To take the one from the file, press \"Delete All…\" and load the profile again."))
+            case .otherBase: lines.append(t("Модель из файла не подходит к установленной модели речи, поэтому взяты только записи.",
+                                            "The model in the file does not fit the installed speech model, so only the recordings were taken."))
+            }
+            if result.added > 0 { lines.append(t("Обучение на них начнётся, когда Mac будет свободен.", "Learning from them starts when the Mac is idle.")) }
+            showProfileResult(t("Профиль загружен", "Profile loaded"), lines.joined(separator: " "))
+        }
+    }
+
+    /// Up to 3 GB: off the main thread, the buttons wait.
+    private func runProfileTask<T: Sendable>(_ work: @escaping @Sendable () throws -> T, done: @escaping (T) -> Void) {
+        learningProfileBusy = true
+        refreshDetailContent(preserveScroll: true)
+        Task { @MainActor in
+            let result = await Task.detached { Result { try work() } }.value
+            learningProfileBusy = false
+            switch result {
+            case .success(let value): done(value)
+            case .failure(let error):
+                log("learning: profile failed (\(error))")
+                let reason: String
+                switch error as? LearningProfile.Failure {
+                case .notAProfile: reason = t("Это не профиль обучения, или файл повреждён. Здесь ничего не изменилось.", "This is not a learning profile, or the file is damaged. Nothing has changed here.")
+                case .newerVersion: reason = t("Файл сохранён более новой версией Lexomorph.", "The file was saved by a newer version of Lexomorph.")
+                case .tar(let message): reason = message
+                case nil: reason = error.localizedDescription
+                }
+                showProfileResult(t("Не получилось", "It did not work"), reason, style: .warning)
+            }
+            refreshDetailContent(preserveScroll: true)
+        }
+    }
+
+    private func showProfileResult(_ title: String, _ text: String, style: NSAlert.Style = .informational) {
+        let alert = NSAlert()
+        alert.alertStyle = style
+        alert.messageText = title
+        alert.informativeText = text
+        alert.runModal()
     }
 
     @objc func selectLearningTeacher(_ sender: NSPopUpButton) {
@@ -1120,7 +1231,7 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
             log("learning: cannot delete the data (\(error.localizedDescription))")
         }
         DistributedNotificationCenter.default().postNotificationName(
-            LEARNING_DATA_DELETED_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
+            LEARNING_DATA_CHANGED_NOTIFICATION, object: nil, userInfo: nil, deliverImmediately: true)
         refreshDetailContent(preserveScroll: true)
     }
 
