@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import ntpath
 import os
 import socket
 import subprocess
@@ -225,7 +226,9 @@ def host_command(executable: str, spec: "HostSpec", port: int) -> tuple[list[str
       it keeps them. Either way one request at a time (``--parallel 1``),
       as the dictation is sequential.
     """
-    if os.path.basename(str(executable)).lower() != "llama-server.exe":
+    # ntpath, not os.path: these are Windows paths even when the self-tests
+    # run on another system (os.path is ntpath on Windows anyway).
+    if ntpath.basename(str(executable)).lower() != "llama-server.exe":
         # Our own host: the macOS flags, plus an explicit thread count (see
         # llm_thread_count) and, on the GPU, the same cooperative-matrix
         # workaround as llama-server. Prompt-prefix reuse is built in.
@@ -258,8 +261,8 @@ def host_command(executable: str, spec: "HostSpec", port: int) -> tuple[list[str
         argv += ["--device", "none", "--gpu-layers", "0"]
     cwd = None
     if spec.lora_path:
-        cwd = os.path.dirname(spec.lora_path)
-        argv += ["--lora-scaled", f"{os.path.basename(spec.lora_path)}:{spec.lora_scale:g}"]
+        cwd = ntpath.dirname(spec.lora_path)
+        argv += ["--lora-scaled", f"{ntpath.basename(spec.lora_path)}:{spec.lora_scale:g}"]
     if spec.chat_template_path:
         argv += ["--chat-template-file", spec.chat_template_path]
     return argv, cwd, env

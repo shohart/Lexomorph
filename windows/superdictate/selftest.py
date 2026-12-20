@@ -1322,7 +1322,8 @@ def test_llm_backend_without_bundled_host() -> None:
     argv, cwd, env = host_command(r"C:\x\engines\llama\llama-server.exe", gpu, 5000)
     _check("llama-server: the LoRA goes by bare name, with its scale",
            argv[argv.index("--lora-scaled") + 1], "gec-lora-adapter.gguf:4")
-    _check("llama-server: started in the adapter's folder", cwd, os.path.dirname(lora))
+    _check("llama-server: started in the adapter's folder", cwd,
+           r"C:\Program Files\Lexomorph\_internal\assets\models")
     _check("llama-server on the GPU: no cooperative-matrix shaders",
            env.get("GGML_VK_DISABLE_COOPMAT"), "1")
     _check("llama-server on the GPU: no context checkpoints",
