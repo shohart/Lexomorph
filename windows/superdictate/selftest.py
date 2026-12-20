@@ -28,7 +28,6 @@ from .hotkeys import (
     Action,
     HotkeyChoice,
     HotkeyStateMachine,
-    TriggerMode,
     _Event,
 )
 from .settings import Correction, TextStyle
@@ -61,108 +60,98 @@ def _machine() -> HotkeyStateMachine:
     return HotkeyStateMachine()
 
 
-def _feed(machine, vk, down, modifiers, *, mode=TriggerMode.TOGGLE,
-          recording=False, can_start=True, repeat=False):
+def _feed(machine, vk, down, modifiers, *, recording=False, can_start=True,
+          repeat=False, at=0):
     return machine.transition(
-        _Event(vk=vk, is_down=down, modifiers=modifiers, is_repeat=repeat),
+        _Event(vk=vk, is_down=down, modifiers=modifiers, is_repeat=repeat,
+               time_ms=at),
         hotkey=HOTKEY,
         history_hotkey=HISTORY_HOTKEY,
         edit_hotkey=EDIT_HOTKEY,
-        trigger_mode=mode,
         is_recording=recording,
         can_start_recording=can_start,
     )
 
 
-def test_toggle_starts_and_stops() -> None:
+def test_tap_and_hold() -> None:
+    """One key, two gestures (macOS testTapAndHoldGestures)."""
+    from .hotkeys import DICTATION_KEY_HOLD_MS, VK_C
+
+    down = lambda m, **kw: _feed(m, VK_RCONTROL, True, MOD_CTRL, **kw)
+    up = lambda m, **kw: _feed(m, VK_RCONTROL, False, 0, **kw)
+
     machine = _machine()
-    first = _feed(machine, VK_RCONTROL, True, MOD_CTRL)
-    _check("toggle: first press starts", first.actions, [Action.PRESS])
-    _check("toggle: press is suppressed", first.suppress, True)
+    first = down(machine, at=1000)
+    _check("tap: the key going down starts", (first.actions, first.suppress), ([Action.PRESS], True))
+    _check("tap: letting go keeps recording", up(machine, at=1150, recording=True).actions, [])
+    _check("tap: the next press inserts", down(machine, at=9000, recording=True).actions,
+           [Action.RELEASE])
+    _check("tap: holding that press sends nothing", up(machine, at=12000).actions, [])
+    _check("tap: the next dictation starts at once", down(machine, at=20000).actions, [Action.PRESS])
 
-    _feed(machine, VK_RCONTROL, False, 0, recording=True)
-    second = _feed(machine, VK_RCONTROL, True, MOD_CTRL, recording=True)
-    _check("toggle: second press stops", second.actions, [Action.RELEASE])
+    for held, expected in ((DICTATION_KEY_HOLD_MS - 1, []),
+                           (DICTATION_KEY_HOLD_MS, [Action.RELEASE_AND_SEND]),
+                           (30000, [Action.RELEASE_AND_SEND])):
+        machine = _machine()
+        down(machine, at=500)
+        _check("hold: the key is known to be held", machine.is_dictation_key_held, True)
+        down(machine, at=600, repeat=True, recording=True)
+        _check(f"hold: release after {held} ms",
+               up(machine, at=500 + held, recording=True).actions, expected)
 
-
-def test_toggle_does_not_flip_when_busy() -> None:
     machine = _machine()
-    busy = _feed(machine, VK_RCONTROL, True, MOD_CTRL, can_start=False)
-    _check("toggle: busy press is rejected", busy.actions, [Action.REJECTED_BUSY_PRESS])
-    _feed(machine, VK_RCONTROL, False, 0, can_start=False)
-    # The rejected press must not have flipped the toggle, so the next
-    # press still starts rather than emitting a discarded release.
-    ready = _feed(machine, VK_RCONTROL, True, MOD_CTRL)
-    _check("toggle: next press still starts", ready.actions, [Action.PRESS])
+    down(machine, at=0xFFFFFFF0)
+    _check("hold: the 32-bit event clock wraps", up(machine, at=100, recording=True).actions, [])
 
+    for held in (100, 3000):
+        machine = _machine()
+        _check("busy: the press is rejected", down(machine, can_start=False).actions,
+               [Action.REJECTED_BUSY_PRESS])
+        _check("busy: its release does nothing", up(machine, at=held).actions, [])
+        _check("busy: the next press starts", down(machine, at=5000).actions, [Action.PRESS])
 
-def _feed_enter(machine, vk, down, modifiers, *, mode=TriggerMode.TOGGLE, recording=False,
-                enter=None):
-    from .hotkeys import DEFAULT_ENTER_HOTKEY
-
-    return machine.transition(
-        _Event(vk=vk, is_down=down, modifiers=modifiers, is_repeat=False),
-        hotkey=HOTKEY, history_hotkey=HISTORY_HOTKEY, edit_hotkey=None,
-        enter_hotkey=enter or DEFAULT_ENTER_HOTKEY,
-        trigger_mode=mode, is_recording=recording)
-
-
-def test_alternate_finish_hotkey() -> None:
-    """The second shortcut (macOS enterHotkey): ends a recording the other way."""
-    from .settings import CompletionBehavior
-
-    VK_LMENU_ = VK_LMENU
-    # Toggle: start with Right Ctrl, finish with Alt held + Right Ctrl.
     machine = _machine()
-    _check("alternate: the plain press still starts",
-           _feed_enter(machine, VK_RCONTROL, True, MOD_CTRL).actions, [Action.PRESS])
-    _feed_enter(machine, VK_RCONTROL, False, 0, recording=True)
-    _feed_enter(machine, VK_LMENU_, True, MOD_ALT, recording=True)
-    chord = _feed_enter(machine, VK_RCONTROL, True, MOD_ALT | MOD_CTRL, recording=True)
-    _check("alternate: Alt + Right Ctrl mid-recording finishes the other way",
-           chord.actions, [Action.RELEASE_ALTERNATE])
-    _check("alternate: its Right Ctrl is swallowed", chord.suppress, True)
-    up = _feed_enter(machine, VK_RCONTROL, False, MOD_ALT, recording=False)
-    _check("alternate: the chord's release does nothing more", up.actions, [])
-    _feed_enter(machine, VK_LMENU_, False, 0)
-    again = _feed_enter(machine, VK_RCONTROL, True, MOD_CTRL)
-    _check("alternate: the toggle is reset, the next press starts again",
-           again.actions, [Action.PRESS])
+    down(machine)
+    machine.reset_gesture()
+    _check("ended by itself: the release sends nothing", up(machine, at=3000).actions, [])
 
-    # Not recording: the chord is the dictation key's business, never a finish.
-    idle = _machine()
-    _feed_enter(idle, VK_LMENU_, True, MOD_ALT)
-    _check("alternate: outside a recording it never fires",
-           Action.RELEASE_ALTERNATE in _feed_enter(idle, VK_RCONTROL, True, MOD_ALT | MOD_CTRL).actions,
-           False)
-
-    # Hold: Right Ctrl is held from the start, Alt pressed later completes it
-    # (the adopted primary key, macOS adoptPrimaryModifierDown).
-    hold = _machine()
-    _check("alternate hold: press starts",
-           _feed_enter(hold, VK_RCONTROL, True, MOD_CTRL, mode=TriggerMode.HOLD).actions,
-           [Action.PRESS])
-    late = _feed_enter(hold, VK_LMENU_, True, MOD_CTRL | MOD_ALT, mode=TriggerMode.HOLD,
-                       recording=True)
-    _check("alternate hold: Alt added to the held key finishes the other way",
-           late.actions, [Action.RELEASE_ALTERNATE])
-    release = _feed_enter(hold, VK_RCONTROL, False, MOD_ALT, mode=TriggerMode.HOLD,
-                          recording=False)
-    _check("alternate hold: letting go afterwards does not finish a second time",
-           Action.RELEASE in release.actions, False)
-
-    _check("alternate: insert becomes insert + Enter",
-           CompletionBehavior.INSERT.opposite, CompletionBehavior.INSERT_AND_ENTER)
-    _check("alternate: and the reverse",
-           CompletionBehavior.INSERT_AND_ENTER.opposite, CompletionBehavior.INSERT)
-
-
-def test_hold_press_and_release() -> None:
     machine = _machine()
-    press = _feed(machine, VK_RCONTROL, True, MOD_CTRL, mode=TriggerMode.HOLD)
-    _check("hold: press", press.actions, [Action.PRESS])
-    release = _feed(machine, VK_RCONTROL, False, 0, mode=TriggerMode.HOLD, recording=True)
-    _check("hold: release", release.actions, [Action.RELEASE])
+    down(machine)
+    _check("escape cancels a held dictation",
+           _feed(machine, VK_ESCAPE, True, MOD_CTRL, recording=True, at=900).actions, [Action.CANCEL])
+    _check("escape: letting go sends nothing", up(machine, at=1500, recording=True).actions, [])
+
+    machine = _machine()
+    down(machine)
+    _feed(machine, VK_C, True, MOD_CTRL, recording=True, at=500)
+    _check("another key meanwhile: no Enter", up(machine, at=1500, recording=True).actions, [])
+    _check("another key meanwhile: the next press inserts",
+           down(machine, at=4000, recording=True).actions, [Action.RELEASE])
+
+    machine = _machine()
+    down(machine)
+    _check("history chord on the held key",
+           _feed(machine, VK_RSHIFT, True, MOD_SHIFT | MOD_CTRL, recording=True, at=700).actions,
+           [Action.SHOW_HISTORY])
+    _feed(machine, VK_RSHIFT, False, MOD_CTRL, recording=True, at=800)
+    _check("history chord: no Enter", up(machine, at=1500, recording=True).actions, [])
+
+    _check("a recording started from the tray ends without Enter",
+           down(_machine(), recording=True, can_start=False).actions, [Action.RELEASE])
+
+
+def test_silence_stop_waits_for_the_held_key() -> None:
+    recorder = audio.Recorder()
+    recorder.silence_stop_enabled = True
+    recorder.silence_stop_seconds = 0.0
+    held = [True]
+    recorder.silence_stop_blocked = lambda: held[0]
+    recorder._heard_speech = True
+    _check("silence: ignored while the key is held",
+           (recorder._silence_elapsed(0.0), recorder._silence_elapsed(0.0)), (False, False))
+    held[0] = False
+    _check("silence: counts again afterwards",
+           (recorder._silence_elapsed(0.0), recorder._silence_elapsed(0.0)), (False, True))
 
 
 def test_left_control_does_not_trigger() -> None:
@@ -297,7 +286,7 @@ def test_altgr_phantom_ctrl() -> None:
                modifiers=held_modifier_mask(os_state, phantom_ctrl_down=True,
                                             real_lctrl_down=False)),
         hotkey=HotkeyChoice(VK_RMENU), history_hotkey=HISTORY_HOTKEY,
-        edit_hotkey=EDIT_HOTKEY, trigger_mode=TriggerMode.TOGGLE, is_recording=False)
+        edit_hotkey=EDIT_HOTKEY, is_recording=False)
     _check("phantom: right alt shortcut starts on an altgr layout",
            press.actions, [Action.PRESS])
 
@@ -2071,7 +2060,7 @@ def test_learn_pill_flow() -> None:
         return machine.transition(
             _Event(vk=vk, is_down=down, modifiers=modifiers, is_repeat=False),
             hotkey=HOTKEY, history_hotkey=HISTORY_HOTKEY, edit_hotkey=EDIT_HOTKEY,
-            trigger_mode=TriggerMode.TOGGLE, is_recording=recording,
+            is_recording=recording,
             learn_pending=pending)
 
     machine = _machine()
@@ -3015,9 +3004,8 @@ def test_recorder_remembers_the_rate_that_opened() -> None:
 
 
 _TESTS = [
-    test_toggle_starts_and_stops,
-    test_toggle_does_not_flip_when_busy,
-    test_hold_press_and_release,
+    test_tap_and_hold,
+    test_silence_stop_waits_for_the_held_key,
     test_left_control_does_not_trigger,
     test_history_chord,
     test_edit_chord,
@@ -3079,7 +3067,6 @@ _TESTS = [
     test_learn_pill_flow,
     test_learn_pill_drawing,
     test_hotkey_hook_refresh,
-    test_alternate_finish_hotkey,
     test_incremental_stable_windows,
     test_incremental_transcription_matches_batch,
     test_segment_limits_follow_the_model_window,

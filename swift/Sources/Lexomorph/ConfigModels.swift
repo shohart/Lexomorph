@@ -216,23 +216,6 @@ func normalizedHotkeyKeycode(storedValue value: Any?) -> CGKeyCode? {
     return CGKeyCode(raw)
 }
 
-enum TriggerMode: String { case hold, toggle }
-let TRIGGER_DISPLAY: [TriggerMode: String] = [
-    .hold: "Press and hold",
-    .toggle: "Press to toggle",
-]
-
-enum DictationCompletionBehavior: String, CaseIterable {
-    case insert
-    case insertAndEnter
-
-    var opposite: DictationCompletionBehavior {
-        self == .insert ? .insertAndEnter : .insert
-    }
-
-    var pressesEnter: Bool { self == .insertAndEnter }
-}
-
 func localizedHotkeyName(_ choice: HotkeyChoice,
                          language: InterfaceLanguage) -> String {
     guard language == .russian else { return choice.name }

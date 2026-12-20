@@ -71,7 +71,6 @@ struct AgentRuntimeState: Codable {
     var speechModelReady: Bool
     var missingPermissions: [String]
     var hotkeyName: String
-    var triggerMode: String
     var downloadProgressFraction: Double?
 }
 
@@ -329,8 +328,7 @@ enum LexomorphAgentService {
                               isTranscribing: false,
                               speechModelReady: false,
                               missingPermissions: [],
-                              hotkeyName: Settings.shared.configuredHotkey.name,
-                              triggerMode: Settings.shared.triggerMode.rawValue)
+                              hotkeyName: Settings.shared.configuredHotkey.name)
         )
     }
 

@@ -49,7 +49,6 @@ SWATCH = 26
 _BUILTIN_HOTKEYS = (
     ("hotkey", "settings_primary_hotkey"),
     ("history_hotkey", "settings_history_hotkey"),
-    ("enter_hotkey", "settings_enter_hotkey"),
     ("correction_hotkey", "settings_correction_hotkey"),
     ("rewrite_hotkey", "settings_rewrite_hotkey"),
     ("rewrite_style_hotkey", "settings_rewrite_style_hotkey"),

@@ -204,19 +204,19 @@ functionally everything is there.
 
 | Action | Keys |
 |---|---|
-| Dictation | right **Ctrl** |
-| Finish the other way (insert + Enter) | **Alt** + right **Ctrl**, during recording |
+| Dictation: tap to start, tap again to insert | right **Ctrl** |
+| Dictation: hold while speaking, release to insert and press Enter | right **Ctrl** |
 | Cancel recording | **Esc** |
 | History | **Shift** + right **Ctrl** |
 | Correction on/off | **Ctrl + Alt + C** |
 | Rewrite on/off | **Ctrl + Alt + R** |
 | Next rewrite mode | **Ctrl + Alt + S** |
 
-The second chord works as on macOS. Pressed during recording, it finishes the
-dictation with the opposite action: if the main chord only inserts the text,
-the second inserts it and presses Enter, and the other way round. Handy for
-sending an instruction to an agent or a chat message at once. It can be turned
-off.
+The dictation key works as on macOS. A press of 0.4 seconds or longer counts as
+a hold, which is handy for sending an instruction to an agent or a chat message
+at once. If another key is pressed while it is held, the recording goes on until
+the next press and Enter is not pressed. The automatic stop on silence never
+presses Enter and does not act while the key is held.
 
 The last three chords differ from the macOS version, where they are on F13 to
 F15: PC keyboards almost never have those keys. Alt+Shift and Ctrl+Shift are

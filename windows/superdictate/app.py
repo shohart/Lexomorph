@@ -44,7 +44,7 @@ from .rewrite_styles import StyleStore
 from .synced_settings import CHANGE_SYNC, FillerSync, PrefSync
 from .vocabulary_sync import VocabularySync
 from .logging_setup import get as get_logger
-from .settings import CompletionBehavior, Settings
+from .settings import Settings
 
 log = get_logger("app")
 
@@ -84,7 +84,7 @@ class AppState(str, Enum):
 @dataclass
 class _Job:
     samples: np.ndarray
-    behavior: CompletionBehavior
+    press_enter: bool
     enqueued_at: float
     recovered: bool = False
     # Resolves to the focus_target.InsertionTarget captured when the
@@ -257,6 +257,7 @@ class DictationController(QObject):
         self.listener.is_recording_active = lambda: self.state is AppState.RECORDING
         self.listener.is_learn_pending = lambda: self.learn_pill_open
         self.listener.can_start_recording = self._can_start_recording
+        self.recorder.silence_stop_blocked = self.listener.is_dictation_key_held
 
         # Hook-thread callbacks are marshalled onto the Qt thread through
         # this queued signal; touching widgets from the hook thread would
@@ -424,8 +425,7 @@ class DictationController(QObject):
             return
         log.info("Recovering %.1fs of audio from an interrupted session",
                  len(samples) / audio.SAMPLE_RATE)
-        self._jobs.put(_Job(samples, self.settings.primary_completion_behavior,
-                            time.monotonic(), recovered=True))
+        self._jobs.put(_Job(samples, False, time.monotonic(), recovered=True))
 
     # -- settings -----------------------------------------------------
 
@@ -497,9 +497,6 @@ class DictationController(QObject):
         self.listener.rewrite_hotkey = self.settings.rewrite_hotkey
         self.listener.rewrite_style_hotkey = self.settings.rewrite_style_hotkey
         self._apply_style_hotkeys()
-        self.listener.enter_hotkey = (self.settings.enter_hotkey
-                                      if self.settings.alternate_completion_enabled else None)
-        self.listener.trigger_mode = self.settings.trigger_mode
         self.listener.reset_state()
 
     def _apply_style_hotkeys(self) -> None:
@@ -563,11 +560,9 @@ class DictationController(QObject):
             if action is Action.PRESS:
                 self.begin_recording()
             elif action is Action.RELEASE:
-                self.finish_recording(self.settings.primary_completion_behavior)
-            elif action is Action.RELEASE_ALTERNATE:
-                # The other finish: paste + Enter when the primary only
-                # pastes, and the reverse.
-                self.finish_recording(self.settings.primary_completion_behavior.opposite)
+                self.finish_recording()
+            elif action is Action.RELEASE_AND_SEND:
+                self.finish_recording(press_enter=True)
             elif action is Action.CANCEL:
                 self.cancel_recording()
             elif action is Action.SHOW_HISTORY:
@@ -730,6 +725,7 @@ class DictationController(QObject):
 
     def begin_recording(self) -> None:
         if not self._can_start_recording():
+            self.listener.reset_gesture()
             self.sounds.play("rejected")
             return
         # Run media-pause probing asynchronously so it never delays microphone
@@ -754,7 +750,7 @@ class DictationController(QObject):
             self.last_error = message
             self.sounds.play("error")
             self.error_raised.emit(message)
-            self.listener.reset_toggle()
+            self.listener.reset_gesture()
             return
         # Capture the target window after starting capture so UIAutomation
         # probing never delays the start sound or microphone open.
@@ -776,7 +772,7 @@ class DictationController(QObject):
             return i18n.tr("error_microphone_busy")
         return i18n.tr("error_microphone", reason=reason or "?")
 
-    def finish_recording(self, behavior: CompletionBehavior) -> None:
+    def finish_recording(self, press_enter: bool = False) -> None:
         if self.state is not AppState.RECORDING:
             return
         self._stop_preview(clear=False)
@@ -789,10 +785,10 @@ class DictationController(QObject):
         if duration < audio.MIN_CLIP_SECONDS:
             log.info("Discarding %.2fs clip (below %.2fs minimum)",
                      duration, audio.MIN_CLIP_SECONDS)
-            # Same cleanup as a cancel. Without it the toggle stays flipped
-            # on, so the next press emits a discarded .release and the
+            # Same cleanup as a cancel. Without it the gesture stays
+            # latched, so the next press emits a discarded .release and the
             # hotkey looks dead until it is pressed a third time.
-            self.listener.reset_toggle()
+            self.listener.reset_gesture()
             self._drop_insertion_target()
             self._discard_speculative(speculative)
             self._set_state(AppState.READY)
@@ -801,7 +797,7 @@ class DictationController(QObject):
 
         self._set_state(AppState.TRANSCRIBING)
         target, self._insertion_target = self._insertion_target, None
-        self._jobs.put(_Job(samples, behavior, time.monotonic(), target=target,
+        self._jobs.put(_Job(samples, press_enter, time.monotonic(), target=target,
                             speculative=speculative))
 
     def cancel_recording(self) -> None:
@@ -811,7 +807,7 @@ class DictationController(QObject):
         self._discard_speculative()
         self.recorder.discard()
         self._restore_playback()
-        self.listener.reset_toggle()
+        self.listener.reset_gesture()
         self._drop_insertion_target()
         self._set_state(AppState.READY)
         log.info("Recording cancelled")
@@ -858,6 +854,9 @@ class DictationController(QObject):
             log.info("Auto-stopping after %.1fs of silence", self.recorder.silence_stop_seconds)
         else:
             log.info("Auto-stopping after %d minutes", audio.MAX_RECORDING_SECONDS // 60)
+        # The key may still be down, or the recording latched: either way the
+        # gesture is over, and the next press starts a new dictation.
+        self.listener.reset_gesture()
         self._action_bridge.actions.emit([Action.RELEASE.value])
 
     # -- transcription while recording --------------------------------
@@ -1041,10 +1040,10 @@ class DictationController(QObject):
             return
         inject.paste_text(
             payload,
-            press_enter=job.behavior.presses_enter,
+            press_enter=job.press_enter,
             enter_delay_ms=self.settings.enter_delay_milliseconds,
         )
-        if not job.behavior.presses_enter and self.settings.auto_learn_vocabulary:
+        if not job.press_enter and self.settings.auto_learn_vocabulary:
             # A message already sent with Enter is not there to be fixed.
             self.edit_watch.begin(payload)
 

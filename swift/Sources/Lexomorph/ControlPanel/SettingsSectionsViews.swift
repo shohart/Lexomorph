@@ -53,29 +53,16 @@ extension LexomorphControlPanelApp {
             rows: [
                 hotkeyRow(
                     title: t("Хоткей диктовки", "Dictation shortcut"),
-                    detail: t("Начать и завершить запись голоса.", "Start and finish voice recording."),
+                    detail: t("Нажмите: запись до второго нажатия, затем вставка. Удерживайте: запись, пока держите, затем вставка и Enter.",
+                              "Tap: record until the next press, then insert. Hold: record while held, then insert and press Enter."),
                     shortcut: draft.dictationHotkey,
                     kind: .dictation,
                     toolTip: t("Нажмите, чтобы записать новое сочетание клавиш.", "Click to record a new shortcut.")
                 ),
                 popupRow(
-                    title: t("Режим активации", "Trigger mode"),
-                    detail: t("Удерживать клавишу во время речи или нажимать для старта и остановки.",
-                              "Hold the shortcut while speaking, or press once to start and again to stop."),
-                    selectedValue: draft.triggerMode.rawValue,
-                    options: [
-                        (t("Удерживать", "Press and hold"), TriggerMode.hold.rawValue),
-                        (t("Нажать для старта и остановки", "Press to toggle"), TriggerMode.toggle.rawValue),
-                    ],
-                    action: #selector(selectTriggerModeDraft(_:)),
-                    toolTip: t("Применяется мгновенно.", "Applies immediately.")
-                ),
-                primaryCompletionBehaviorRow(draft),
-                alternateCompletionRow(draft),
-                popupRow(
                     title: t("Задержка Enter", "Enter delay"),
-                    detail: t("Пауза между вставкой текста и нажатием Enter.",
-                              "Pause between inserting text and pressing Enter."),
+                    detail: t("Пауза между вставкой текста и Enter после диктовки с удержанием.",
+                              "Pause between inserting text and Enter after a held dictation."),
                     selectedValue: String(draft.enterDelayMilliseconds),
                     options: Self.enterDelayOptions,
                     action: #selector(selectEnterDelay(_:)),
@@ -100,90 +87,6 @@ extension LexomorphControlPanelApp {
             child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         return stack
-    }
-
-    private func primaryCompletionBehaviorRow(_ draft: ControlPanelSettingsDraft) -> NSView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 12
-
-        let text = NSStackView()
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 2
-        text.addArrangedSubview(panelLabel(t("Повторное нажатие", "Press again"), size: 13, weight: .semibold))
-        text.addArrangedSubview(panelLabel(
-            t("Что сделать после вставки распознанного текста.",
-              "What to do after inserting the transcribed text."),
-            size: 11.5,
-            color: .secondaryLabelColor
-        ))
-
-        let control = NSSegmentedControl(
-            labels: [t("Вставить", "Insert"), t("Вставить + Enter", "Insert + Enter")],
-            trackingMode: .selectOne,
-            target: self,
-            action: #selector(selectPrimaryCompletionBehavior(_:))
-        )
-        control.selectedSegment = draft.primaryCompletionBehavior == .insert ? 0 : 1
-        control.isEnabled = serviceOperation == nil
-        control.toolTip = t("Действие при завершении диктовки (применяется мгновенно).",
-                            "Action when finishing dictation (applies immediately).")
-        control.setContentHuggingPriority(.required, for: .horizontal)
-
-        row.addArrangedSubview(text)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(control)
-        return row
-    }
-
-    private func alternateCompletionRow(_ draft: ControlPanelSettingsDraft) -> NSView {
-        let behavior = draft.primaryCompletionBehavior.opposite
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-
-        let text = NSStackView()
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 2
-        text.addArrangedSubview(panelLabel(
-            behavior == .insert
-                ? t("Завершить без Enter", "Finish without Enter")
-                : t("Завершить + Enter", "Finish + Enter"),
-            size: 13,
-            weight: .semibold
-        ))
-        text.addArrangedSubview(panelLabel(
-            t("Дополнительный хоткей работает только во время записи.",
-              "Alternative shortcut active only while recording."),
-            size: 11.5,
-            color: .secondaryLabelColor
-        ))
-
-        let toggle = NSSwitch()
-        toggle.target = self
-        toggle.action = #selector(toggleAlternateCompletion(_:))
-        toggle.state = draft.alternateCompletionEnabled ? .on : .off
-        toggle.isEnabled = serviceOperation == nil
-        toggle.setContentHuggingPriority(.required, for: .horizontal)
-
-        let button = panelButton(
-            localizedHotkeyName(draft.alternateCompletionHotkey, language: language),
-            action: #selector(recordDictationShortcutClicked(_:)),
-            enabled: draft.alternateCompletionEnabled && serviceOperation == nil,
-            toolTip: t("Изменить дополнительный хоткей завершения.", "Change alternative finish shortcut.")
-        )
-        button.tag = ControlPanelShortcutKind.alternateCompletion.rawValue
-        button.widthAnchor.constraint(equalToConstant: 164).isActive = true
-
-        row.addArrangedSubview(text)
-        row.addArrangedSubview(NSView())
-        row.addArrangedSubview(toggle)
-        row.addArrangedSubview(button)
-        return row
     }
 
     // MARK: - Tab 3: Text & Vocabulary

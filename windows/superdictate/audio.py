@@ -265,6 +265,9 @@ class Recorder:
         # ends the recording.
         self.silence_stop_enabled = False
         self.silence_stop_seconds = DEFAULT_SILENCE_STOP_SECONDS
+        # While the dictation key is held, letting go ends the dictation, not
+        # a pause.
+        self.silence_stop_blocked: Callable[[], bool] = lambda: False
         self._heard_speech = False
         self._silence_started_at = 0.0
 
@@ -713,7 +716,7 @@ class Recorder:
         Two thresholds with a gap between them, so a voice hovering right
         at the cutoff does not flicker the timer on and off.
         """
-        if not self.silence_stop_enabled:
+        if not self.silence_stop_enabled or self.silence_stop_blocked():
             return False
 
         now = time.monotonic()

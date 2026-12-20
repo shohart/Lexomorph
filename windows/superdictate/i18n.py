@@ -263,20 +263,20 @@ _STRINGS: dict[str, tuple[str, str]] = {
     "settings_section_capture": ("Запись", "Capture"),
     "settings_primary_hotkey": ("Основное сочетание", "Primary shortcut"),
     "settings_history_hotkey": ("Последние расшифровки", "Recent transcripts"),
-    "settings_alternate_enabled": ("Второе сочетание для завершения",
-                                   "Second shortcut to finish"),
-    "settings_alternate_hint": (
-        "Нажатое во время записи, второе сочетание завершает диктовку "
-        "по-другому. Если основное только вставляет текст, второе вставит "
-        "его и нажмёт Enter: удобно отправлять указания агенту или "
-        "сообщение в чат одним движением. И наоборот, если основное "
-        "нажимает Enter.",
-        "Pressed during a recording, the second shortcut finishes the "
-        "dictation the other way. If the primary shortcut only inserts the "
-        "text, this one inserts it and presses Enter, which sends an "
-        "instruction to an agent or a chat message in one go. And the "
-        "reverse if the primary one presses Enter."),
-    "settings_enter_hotkey": ("Второе сочетание", "Second shortcut"),
+    "settings_dictation_key_gestures": (
+        "Нажмите: запись идёт до второго нажатия, затем текст вставляется.\n"
+        "Удерживайте: запись идёт, пока клавиша нажата, затем текст "
+        "вставляется и нажимается Enter.",
+        "Tap: records until the next press, then inserts the text.\n"
+        "Hold: records while the key is down, then inserts the text and "
+        "presses Enter."),
+    "settings_dictation_key_hint": (
+        "Удержанием считается нажатие от 0,4 секунды. Если во время "
+        "удержания нажать другую клавишу, запись продолжится до следующего "
+        "нажатия, а Enter не нажмётся.",
+        "A press of 0.4 seconds or longer counts as a hold. If another key is "
+        "pressed meanwhile, the recording goes on until the next press and "
+        "Enter is not pressed."),
     "settings_section_processing_keys": ("Обработка текста", "Text processing"),
     "settings_section_processing_keys_hint": (
         "Работают в любой момент, как на macOS: включают и выключают "
@@ -287,8 +287,6 @@ _STRINGS: dict[str, tuple[str, str]] = {
     "settings_correction_hotkey": ("Коррекция вкл/выкл", "Correction on/off"),
     "settings_rewrite_hotkey": ("Рерайт вкл/выкл", "Rewrite on/off"),
     "settings_rewrite_style_hotkey": ("Следующий стиль рерайта", "Next rewrite style"),
-    "panel_hotkey_enter": ("Вставить + Enter", "Insert + Enter"),
-    "panel_hotkey_insert": ("Только вставить", "Insert only"),
     "settings_history_hotkey_hint": (
         "Показывает последние расшифровки пузырьками над капсулой. Стрелки "
         "выбирают, Enter вставляет выбранную в то поле, где вы были, Delete "
@@ -311,12 +309,6 @@ _STRINGS: dict[str, tuple[str, str]] = {
         "to later dictations. The field the text was pasted into is left "
         "alone — Windows does not let one application edit text in another."),
     "settings_record": ("Записать", "Record"),
-    "settings_trigger_mode": ("Режим", "Mode"),
-    "settings_trigger_hold": ("Удерживать", "Press and hold"),
-    "settings_trigger_toggle": ("Нажатием (вкл/выкл)", "Press to toggle"),
-    "settings_completion": ("Повторное нажатие", "Second press"),
-    "settings_completion_insert": ("Вставить текст", "Insert text"),
-    "settings_completion_enter": ("Вставить текст и Enter", "Insert text and press Enter"),
     "settings_text_style": ("Стиль текста", "Text style"),
     "settings_text_style_formal": ("Формальный", "Formal"),
     "settings_text_style_standard": ("Стандартный", "Standard"),
@@ -813,8 +805,8 @@ _STRINGS: dict[str, tuple[str, str]] = {
         "Service status, quick mode toggles, sync, and usage summary.",
     ),
     "subtitle_dictation": (
-        "Сочетания клавиш, режим активации, язык и история диктовок.",
-        "Keyboard shortcuts, trigger mode, language hint, and history.",
+        "Сочетания клавиш, язык и история диктовок.",
+        "Keyboard shortcuts, language hint, and history.",
     ),
     "subtitle_text": (
         "Словарь замен, ASR-термины, фильтры слов-паразитов и правила текста.",

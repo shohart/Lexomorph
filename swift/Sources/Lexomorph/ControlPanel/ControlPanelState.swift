@@ -12,7 +12,6 @@ enum ControlPanelServiceOperation: String, Sendable {
 
 enum ControlPanelShortcutKind: Int {
     case dictation = 0
-    case alternateCompletion = 1
     case history = 2
     case correction = 3
     case rewriteToggle = 4
@@ -91,16 +90,12 @@ enum StatisticsChartMetric: Int, CaseIterable {
 
 struct ControlPanelSettingsDraft: Equatable {
     var speechModelProfile: SpeechModelProfile
-    var triggerMode: TriggerMode
     var dictationLanguage: DictationLanguage
     var dictationHotkey: HotkeyChoice
-    var alternateCompletionHotkey: HotkeyChoice
     var historyHotkey: HotkeyChoice
     var correctionHotkey: HotkeyChoice
     var rewriteToggleHotkey: HotkeyChoice
     var rewriteStyleHotkey: HotkeyChoice
-    var primaryCompletionBehavior: DictationCompletionBehavior
-    var alternateCompletionEnabled: Bool
     var enterDelayMilliseconds: Int
     var inputDevicePreference: String
     var showRecordingWaveform: Bool
@@ -154,16 +149,12 @@ struct ControlPanelSettingsDraft: Equatable {
 
     init(settings: Settings) {
         speechModelProfile = settings.speechModelProfile
-        triggerMode = settings.triggerMode
         dictationLanguage = settings.dictationLanguage
         dictationHotkey = settings.configuredHotkey
-        alternateCompletionHotkey = settings.configuredEnterHotkey
         historyHotkey = settings.configuredHistoryHotkey
         correctionHotkey = settings.configuredCorrectionHotkey
         rewriteToggleHotkey = settings.configuredRewriteToggleHotkey
         rewriteStyleHotkey = settings.configuredRewriteStyleHotkey
-        primaryCompletionBehavior = settings.primaryCompletionBehavior
-        alternateCompletionEnabled = settings.alternateCompletionEnabled
         enterDelayMilliseconds = settings.enterDelayMilliseconds
         let savedInput = settings.inputDevice
         inputDevicePreference = audioInputDevice(matching: savedInput)?.uid ?? savedInput
@@ -240,14 +231,6 @@ struct ControlPanelSettingsDraft: Equatable {
 
 func hotkeysConflict(_ lhs: HotkeyChoice, _ rhs: HotkeyChoice) -> Bool {
     lhs.keycode == rhs.keycode && lhs.requiredModifiers == rhs.requiredModifiers
-}
-
-func hotkeyIsModifierPrefix(_ prefix: HotkeyChoice,
-                            of shortcut: HotkeyChoice) -> Bool {
-    guard prefix.isModifier,
-          prefix.requiredModifiers.isEmpty,
-          let prefixMask = prefix.modifierFlag else { return false }
-    return shortcut.requiredModifiers.contains(prefixMask)
 }
 
 enum ControlPanelUpdateState: Equatable, Sendable {

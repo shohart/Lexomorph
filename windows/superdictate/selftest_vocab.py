@@ -1644,7 +1644,7 @@ def test_style_hotkeys_state_machine() -> None:
     def press(vk, down, modifiers):
         return machine.transition(
             hk._Event(vk=vk, is_down=down, modifiers=modifiers),
-            hotkey=hk.DEFAULT_HOTKEY, trigger_mode=hk.TriggerMode.TOGGLE, is_recording=False,
+            hotkey=hk.DEFAULT_HOTKEY, is_recording=False,
             style_hotkeys=style_keys)
 
     mods = hk.MOD_CTRL | hk.MOD_ALT

@@ -24,25 +24,8 @@ from .hotkeys import (
     DEFAULT_HOTKEY,
     DEFAULT_REWRITE_HOTKEY,
     DEFAULT_REWRITE_STYLE_HOTKEY,
-    DEFAULT_ENTER_HOTKEY,
     HotkeyChoice,
-    TriggerMode,
 )
-
-
-class CompletionBehavior(str, Enum):
-    INSERT = "insert"
-    INSERT_AND_ENTER = "insert_and_enter"
-
-    @property
-    def presses_enter(self) -> bool:
-        return self is CompletionBehavior.INSERT_AND_ENTER
-
-    @property
-    def opposite(self) -> "CompletionBehavior":
-        """What the alternate finish does (macOS DictationCompletionBehavior.opposite)."""
-        return (CompletionBehavior.INSERT_AND_ENTER if self is CompletionBehavior.INSERT
-                else CompletionBehavior.INSERT)
 
 
 class TextStyle(str, Enum):
@@ -262,17 +245,10 @@ _DEFAULTS: dict[str, Any] = {
     "correction_hotkey": DEFAULT_CORRECTION_HOTKEY.to_json(),
     "rewrite_hotkey": DEFAULT_REWRITE_HOTKEY.to_json(),
     "rewrite_style_hotkey": DEFAULT_REWRITE_STYLE_HOTKEY.to_json(),
-    # The alternate finish: pressed mid-recording, it ends the recording
-    # the other way (paste + Enter when the primary shortcut only pastes).
-    # Same idea and defaults as macOS enterHotkey / alternate_completion_enabled_v1.
-    "enter_hotkey": DEFAULT_ENTER_HOTKEY.to_json(),
-    "alternate_completion_enabled": True,
-    "primary_completion_behavior": CompletionBehavior.INSERT.value,
     "text_style": TextStyle.FORMAL.value,
     # "auto": never chosen, follow the system language (Russian locale -> ru,
     # anything else -> en). A saved "ru"/"en" is a choice and is respected.
     "interface_language": "auto",
-    "trigger_mode": TriggerMode.TOGGLE.value,
     "paste_suffix": PasteSuffix.SPACE.value,
     "enter_delay_milliseconds": 120,
     "recent_transcript_limit": DEFAULT_RECENT_LIMIT,
@@ -542,19 +518,6 @@ class Settings:
                                       DEFAULT_REWRITE_STYLE_HOTKEY)
 
     @property
-    def enter_hotkey(self) -> HotkeyChoice:
-        return HotkeyChoice.from_json(self._get("enter_hotkey"), DEFAULT_ENTER_HOTKEY)
-
-    @property
-    def alternate_completion_enabled(self) -> bool:
-        return bool(self._get("alternate_completion_enabled"))
-
-    @property
-    def primary_completion_behavior(self) -> CompletionBehavior:
-        return _enum_or(CompletionBehavior, self._get("primary_completion_behavior"),
-                        CompletionBehavior.INSERT)
-
-    @property
     def text_style(self) -> TextStyle:
         return _enum_or(TextStyle, self._get("text_style"), TextStyle.FORMAL)
 
@@ -566,10 +529,6 @@ class Settings:
         from . import i18n
 
         return i18n.system_language()
-
-    @property
-    def trigger_mode(self) -> TriggerMode:
-        return _enum_or(TriggerMode, self._get("trigger_mode"), TriggerMode.TOGGLE)
 
     @property
     def paste_suffix(self) -> PasteSuffix:

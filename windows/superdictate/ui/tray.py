@@ -205,8 +205,7 @@ class Tray(QSystemTrayIcon):
 
     def _toggle_dictation(self) -> None:
         if self._controller.state is AppState.RECORDING:
-            self._controller.finish_recording(
-                self._controller.settings.primary_completion_behavior)
+            self._controller.finish_recording()
         else:
             self._controller.begin_recording()
 

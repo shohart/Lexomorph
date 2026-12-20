@@ -13,7 +13,7 @@
 Lexomorph is a personal adaptive writing engine for macOS and Windows. It
 combines speech recognition with language-specific correction, a personal
 vocabulary and configurable writing modes, helping you turn spoken thoughts
-into text that matches the way you want to write. Hold a hotkey, speak, and
+into text that matches the way you want to write. Press a hotkey, speak, and
 the text is typed into whatever field is focused.
 
 > **Lexomorph is the new name of SuperDictate Next.** Same project, a broader
@@ -208,6 +208,8 @@ use "Apps and features".
    about 630 MB on disk, and about 1.5 GB of free space during installation.
 3. When the status reads `Ready`, press **right Command** (macOS) or **right
    Ctrl** (Windows), speak, and press the same key again. The text is inserted.
+   Or hold the key while speaking: on release the text is inserted and Enter is
+   pressed, which suits chats and AI agents.
 
 Hotkeys on macOS (all rebindable in Settings; single keys, function keys,
 combinations and modifier-only chords work, and left and right modifiers are
@@ -215,8 +217,8 @@ distinct):
 
 | Action | Default |
 |---|---|
-| Start, then insert | right Command |
-| Stop the other way (insert + Enter, or without it) | right Option + right Command |
+| Tap to start, tap again to insert | right Command |
+| Hold while speaking, release to insert and press Enter | right Command |
 | Open the quick history | right Shift + right Command |
 
 Windows defaults are in [windows/README.md](windows/README.md).
@@ -226,7 +228,7 @@ Windows defaults are in [windows/README.md](windows/README.md).
 The control panel shows the background service, missing permissions and
 updates. The gear opens Settings:
 
-- **Dictation:** the three hotkeys and what the second press does.
+- **Dictation:** the dictation and history hotkeys, the delay before Enter.
 - **Text:** filler words, Russian numbers as digits, vocabulary learning,
   correction and rewrite settings.
 - **Audio:** microphone, auto-stop on silence (1 to 10 s, optional), mute while

@@ -936,9 +936,6 @@ enum LexomorphSelfTest {
         try testHandledHotkeySuppression()
         try testCustomShortcutMatching()
         try testModifierOnlyChordMatching()
-        try testConfigurableEnterShortcut()
-        try testEnterChordBuiltOnHeldPrimaryModifier()
-        try testCommandModifierEnterShortcutWithPrimaryCommand()
         try testFKeyAutoRepeatSuppressesWithoutAction()
         try testRightModifierReleaseWithLeftFlagStillSet()
         try testHistoryChordShowsOverlay()
@@ -946,10 +943,7 @@ enum LexomorphSelfTest {
         try testConfigurableCorrectionShortcut()
         try testConfigurableRewriteShortcuts()
         try testCustomRewriteStyles()
-        try testOptionCommandEnterChordStopsWithEnter()
-        try testEnterShortcutModeSelection()
-        try testTogglePressFlipsOnceAndReleaseIsNoOp()
-        try testToggleGatedPressDoesNotFlipToggleState()
+        try testTapAndHoldGestures()
         try testEscapePassesThroughWhenNotRecording()
         try testEscapeSuppressesCancelRepeatAndKeyUpWhileRecording()
     }
@@ -1396,7 +1390,6 @@ enum LexomorphSelfTest {
         try expect(
             hotkeySetupRowState(isReady: false,
                                 hotkeyTestSucceeded: false,
-                                triggerMode: .hold,
                                 hotkeyName: "Right Option",
                                 failure: StartupFailure(stage: .hotkeyListener, detail: "event tap failed")),
             equals: SetupChecklistRowState(detail: "event tap failed",
@@ -1407,7 +1400,6 @@ enum LexomorphSelfTest {
         try expect(
             hotkeySetupRowState(isReady: true,
                                 hotkeyTestSucceeded: true,
-                                triggerMode: .toggle,
                                 hotkeyName: "F5",
                                 failure: nil),
             equals: SetupChecklistRowState(detail: "Press F5 to dictate.",
@@ -9420,23 +9412,23 @@ enum LexomorphSelfTest {
         let f7 = hotkeyChoice(forKeycode: 98)
 
         try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
             "F-key keyDown should suppress and press"
         )
         try expect(
-            state.transition(for: event(.keyDown, keycode: 97), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: 97), hotkey: f5, isRecording: false),
             equals: .pass,
             "non-hotkey keyDown should pass through"
         )
         try expect(
-            state.transition(for: event(.keyUp, keycode: f5.keycode), hotkey: f5, triggerMode: .hold, isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
-            "F-key keyUp should suppress and release"
+            state.transition(for: event(.keyUp, keycode: f5.keycode, at: 1), hotkey: f5, isRecording: true),
+            equals: HotkeyTransitionResult(suppress: true, actions: [.releaseAndSend]),
+            "F-key keyUp after a hold should suppress and finish with Enter"
         )
 
         try expect(
-            state.transition(for: event(.keyDown, keycode: f7.keycode), hotkey: f7, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: f7.keycode), hotkey: f7, isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
             "recorded F-key keyDown should suppress and press"
         )
@@ -9451,17 +9443,15 @@ enum LexomorphSelfTest {
         try expect(
             state.transition(for: event(.keyDown, keycode: 40, flags: commandShift),
                              hotkey: shortcut,
-                             triggerMode: .hold,
                              isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
             "custom shortcut should trigger when its exact modifiers are held"
         )
         try expect(
-            state.transition(for: event(.keyUp, keycode: 40),
+            state.transition(for: event(.keyUp, keycode: 40, at: 1),
                              hotkey: shortcut,
-                             triggerMode: .hold,
                              isRecording: true),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
+            equals: HotkeyTransitionResult(suppress: true, actions: [.releaseAndSend]),
             "custom shortcut release should not depend on modifier release order"
         )
         try expect(
@@ -9469,7 +9459,6 @@ enum LexomorphSelfTest {
                                         keycode: 40,
                                         flags: CGEventFlags.maskCommand.rawValue),
                              hotkey: shortcut,
-                             triggerMode: .hold,
                              isRecording: false),
             equals: .pass,
             "custom shortcut should ignore incomplete modifier combinations"
@@ -9480,7 +9469,6 @@ enum LexomorphSelfTest {
         var state = HotkeyTransitionState()
         let shortcut = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
                                     modifiers: [.maskAlternate, .maskCommand])
-        let unrelatedEnterShortcut = hotkeyChoice(forKeycode: 80)
         let alternate = CGEventFlags.maskAlternate.rawValue
         let commandAlternate = alternate | CGEventFlags.maskCommand.rawValue
 
@@ -9489,8 +9477,6 @@ enum LexomorphSelfTest {
                                         keycode: RIGHT_OPTION_KEYCODE,
                                         flags: alternate),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: false),
             equals: .pass,
             "an incomplete modifier chord must not reserve Option globally"
@@ -9499,8 +9485,6 @@ enum LexomorphSelfTest {
             state.transition(for: event(.flagsChanged,
                                         keycode: RIGHT_OPTION_KEYCODE),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: false),
             equals: .pass,
             "releasing an incomplete modifier chord must reach the frontmost app"
@@ -9510,8 +9494,6 @@ enum LexomorphSelfTest {
                                         keycode: RIGHT_OPTION_KEYCODE,
                                         flags: alternate),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: false),
             equals: .pass,
             "Option should still pass through before the full shortcut activates"
@@ -9521,8 +9503,6 @@ enum LexomorphSelfTest {
                                         keycode: RIGHT_COMMAND_KEYCODE,
                                         flags: commandAlternate),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: false),
             equals: HotkeyTransitionResult(suppress: false, actions: [.press]),
             "Option+Command should start dictation without stealing modifier events"
@@ -9531,29 +9511,21 @@ enum LexomorphSelfTest {
                                         keycode: RIGHT_COMMAND_KEYCODE,
                                         flags: alternate),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: true)
         _ = state.transition(for: event(.flagsChanged,
                                         keycode: RIGHT_OPTION_KEYCODE),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: true)
         _ = state.transition(for: event(.flagsChanged,
                                         keycode: RIGHT_COMMAND_KEYCODE,
                                         flags: CGEventFlags.maskCommand.rawValue),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: true)
         try expect(
             state.transition(for: event(.flagsChanged,
                                         keycode: RIGHT_OPTION_KEYCODE,
                                         flags: commandAlternate),
                              hotkey: shortcut,
-                             enterHotkey: unrelatedEnterShortcut,
-                             triggerMode: .toggle,
                              isRecording: true),
             equals: HotkeyTransitionResult(suppress: false, actions: [.release]),
             "the same modifier chord should stop dictation without stealing modifiers"
@@ -9565,190 +9537,36 @@ enum LexomorphSelfTest {
                                            keycode: RIGHT_OPTION_KEYCODE,
                                            flags: alternate),
                                  hotkey: shortcut,
-                                 enterHotkey: unrelatedEnterShortcut,
-                                 triggerMode: .hold,
                                  isRecording: false),
             equals: .pass,
-            "hold-mode chord prefixes must pass through"
+            "held chord prefixes must pass through"
         )
         try expect(
             holdState.transition(for: event(.flagsChanged,
                                            keycode: RIGHT_COMMAND_KEYCODE,
                                            flags: commandAlternate),
                                  hotkey: shortcut,
-                                 enterHotkey: unrelatedEnterShortcut,
-                                 triggerMode: .hold,
                                  isRecording: false),
             equals: HotkeyTransitionResult(suppress: false, actions: [.press]),
-            "hold-mode modifier chords should press without stealing modifiers"
+            "held modifier chords should press without stealing modifiers"
         )
         try expect(
             holdState.transition(for: event(.flagsChanged,
                                            keycode: RIGHT_OPTION_KEYCODE,
-                                           flags: CGEventFlags.maskCommand.rawValue),
+                                           flags: CGEventFlags.maskCommand.rawValue,
+                                           at: 1),
                                  hotkey: shortcut,
-                                 enterHotkey: unrelatedEnterShortcut,
-                                 triggerMode: .hold,
                                  isRecording: true),
-            equals: HotkeyTransitionResult(suppress: false, actions: [.release]),
-            "hold-mode modifier chords should release without stealing modifiers"
+            equals: HotkeyTransitionResult(suppress: false, actions: [.releaseAndSend]),
+            "held modifier chords should release without stealing modifiers"
         )
         try expect(
             holdState.transition(for: event(.flagsChanged,
                                            keycode: RIGHT_COMMAND_KEYCODE),
                                  hotkey: shortcut,
-                                 enterHotkey: unrelatedEnterShortcut,
-                                 triggerMode: .hold,
                                  isRecording: false),
             equals: .pass,
             "the final modifier release must pass through"
-        )
-    }
-
-    private static func testConfigurableEnterShortcut() throws {
-        var state = HotkeyTransitionState()
-        let standard = hotkeyChoice(forKeycode: 96)
-        let enterShortcut = hotkeyChoice(forKeycode: 40,
-                                         modifiers: [.maskCommand, .maskShift])
-        let commandShift = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue
-
-        try expect(
-            state.transition(for: event(.keyDown,
-                                        keycode: 40,
-                                        flags: commandShift),
-                             hotkey: standard,
-                             enterHotkey: enterShortcut,
-                             triggerMode: .toggle,
-                             isRecording: true),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.releaseAlternate]),
-            "a user-configured Enter shortcut should use the Enter completion path"
-        )
-    }
-
-    /// A release-first recorder capture of Ctrl+Command is represented as
-    /// "Command + Left Control": Command is the required modifier and
-    /// Control is the primary key. With bare Right Command as the primary
-    /// dictation shortcut, this must still finish the active recording —
-    /// the shared Command is intentional, not an ambiguous prefix.
-    private static func testCommandModifierEnterShortcutWithPrimaryCommand() throws {
-        var state = HotkeyTransitionState()
-        let primary = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE)
-        let commandControl = hotkeyChoice(forKeycode: LEFT_CONTROL_KEYCODE,
-                                          modifiers: .maskCommand)
-        let commandControlFlags = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskControl.rawValue
-
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_COMMAND_KEYCODE,
-                                        flags: CGEventFlags.maskCommand.rawValue),
-                             hotkey: primary,
-                             enterHotkey: commandControl,
-                             triggerMode: .hold,
-                             isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "Right Command should start the primary dictation shortcut"
-        )
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: LEFT_CONTROL_KEYCODE,
-                                        flags: commandControlFlags),
-                             hotkey: primary,
-                             enterHotkey: commandControl,
-                             triggerMode: .hold,
-                             isRecording: true),
-            equals: HotkeyTransitionResult(suppress: false, actions: [.releaseAlternate]),
-            "Command + Control should finish an active Right Command recording"
-        )
-    }
-
-    /// Hold-mode fix: when the alternate-completion chord is built on the
-    /// same modifier keycode as the primary dictation hotkey (e.g.
-    /// primary "Right Command", chord "Control + Right Command"), the
-    /// shared modifier is necessarily pressed BEFORE the recording
-    /// starts — pressing it is what starts the recording — so the enter
-    /// state machine never sees its flagsChanged. The recording edge
-    /// must adopt the held modifier, or the chord could never fire.
-    private static func testEnterChordBuiltOnHeldPrimaryModifier() throws {
-        let rightCommand = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE)
-        let enterChord = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
-                                      modifiers: [.maskControl])
-        let controlCommand = CGEventFlags.maskControl.rawValue | CGEventFlags.maskCommand.rawValue
-        // This test's own enterChord happens to be built on the same
-        // Right-Command-plus-Control combination as the correction
-        // hotkey's default (see HotkeyListener.correctionHotkey) -- pass a
-        // deliberately distinct one so the two shortcuts' shared
-        // "adopt the held primary modifier" mechanism doesn't race for
-        // this event. Unrelated to what this test actually verifies.
-        let unrelatedCorrectionHotkey = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
-                                                     modifiers: [.maskShift, .maskAlternate])
-
-        var state = HotkeyTransitionState()
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_COMMAND_KEYCODE,
-                                        flags: CGEventFlags.maskCommand.rawValue),
-                             hotkey: rightCommand,
-                             enterHotkey: enterChord,
-                             correctionHotkey: unrelatedCorrectionHotkey,
-                             triggerMode: .hold,
-                             isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "Right Command press should start dictation"
-        )
-        // The app flips isRecording=true only after .press above, so the
-        // enter state machine missed the Right Command flagsChanged —
-        // exactly the real-world hold-mode sequence.
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: LEFT_CONTROL_KEYCODE,
-                                        flags: controlCommand),
-                             hotkey: rightCommand,
-                             enterHotkey: enterChord,
-                             correctionHotkey: unrelatedCorrectionHotkey,
-                             triggerMode: .hold,
-                             isRecording: true),
-            equals: HotkeyTransitionResult(suppress: false, actions: [.releaseAlternate]),
-            "pressing the extra chord modifier mid-recording should fire alternate completion (held primary adopted)"
-        )
-
-        // The default ⌥⌘ chord must behave the same way.
-        var defaultChordState = HotkeyTransitionState()
-        let defaultEnterChord = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
-                                             modifiers: [.maskAlternate])
-        _ = defaultChordState.transition(for: event(.flagsChanged,
-                                                     keycode: RIGHT_COMMAND_KEYCODE,
-                                                     flags: CGEventFlags.maskCommand.rawValue),
-                                         hotkey: rightCommand,
-                                         enterHotkey: defaultEnterChord,
-                                         triggerMode: .hold,
-                                         isRecording: false)
-        try expect(
-            defaultChordState.transition(for: event(.flagsChanged,
-                                                     keycode: RIGHT_OPTION_KEYCODE,
-                                                     flags: CGEventFlags.maskAlternate.rawValue | CGEventFlags.maskCommand.rawValue),
-                                         hotkey: rightCommand,
-                                         enterHotkey: defaultEnterChord,
-                                         triggerMode: .hold,
-                                         isRecording: true),
-            equals: HotkeyTransitionResult(suppress: false, actions: [.releaseAlternate]),
-            "the default Option+Right Command chord should fire alternate completion mid-recording"
-        )
-
-        // Negative: a primary hotkey that is NOT the chord's base key
-        // must not adopt anything — the chord still requires its own
-        // modifier press to be seen.
-        var unrelatedState = HotkeyTransitionState()
-        let f5Primary = hotkeyChoice(forKeycode: 96)
-        try expect(
-            unrelatedState.transition(for: event(.flagsChanged,
-                                                  keycode: LEFT_CONTROL_KEYCODE,
-                                                  flags: CGEventFlags.maskControl.rawValue),
-                                       hotkey: f5Primary,
-                                       enterHotkey: enterChord,
-                                       triggerMode: .hold,
-                                       isRecording: true),
-            equals: .pass,
-            "without the chord's base modifier held, the extra modifier alone must not fire alternate completion"
         )
     }
 
@@ -9757,12 +9575,12 @@ enum LexomorphSelfTest {
         let f5 = hotkeyChoice(forKeycode: 96)
 
         try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
             "initial F-key keyDown should press"
         )
         try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode, isAutoRepeat: true), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: f5.keycode, isAutoRepeat: true), hotkey: f5, isRecording: false),
             equals: .suppressOnly,
             "F-key autorepeat keyDown should suppress without action"
         )
@@ -9774,13 +9592,13 @@ enum LexomorphSelfTest {
         let alternate = CGEventFlags.maskAlternate.rawValue
 
         try expect(
-            state.transition(for: event(.flagsChanged, keycode: rightOption.keycode, flags: alternate), hotkey: rightOption, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.flagsChanged, keycode: rightOption.keycode, flags: alternate), hotkey: rightOption, isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
             "right modifier flagsChanged should press"
         )
         try expect(
-            state.transition(for: event(.flagsChanged, keycode: rightOption.keycode, flags: alternate), hotkey: rightOption, triggerMode: .hold, isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
+            state.transition(for: event(.flagsChanged, keycode: rightOption.keycode, flags: alternate, at: 1), hotkey: rightOption, isRecording: true),
+            equals: HotkeyTransitionResult(suppress: true, actions: [.releaseAndSend]),
             "right modifier release should be recognized while left-side flag remains set"
         )
 
@@ -9790,25 +9608,22 @@ enum LexomorphSelfTest {
                                               keycode: rightOption.keycode,
                                               flags: alternate),
                                    hotkey: rightOption,
-                                   triggerMode: .toggle,
                                    isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "right Option should start when it is the configured toggle hotkey"
+            "right Option should start when it is the configured hotkey"
         )
         _ = toggleState.transition(for: event(.flagsChanged,
                                               keycode: rightOption.keycode),
                                    hotkey: rightOption,
-                                   triggerMode: .toggle,
                                    isRecording: true)
         try expect(
             toggleState.transition(for: event(.flagsChanged,
                                               keycode: rightOption.keycode,
                                               flags: alternate),
                                    hotkey: rightOption,
-                                   triggerMode: .toggle,
                                    isRecording: true),
             equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
-            "right Option should stop instead of being swallowed by the Enter chord"
+            "the second right Option press should stop the latched recording"
         )
     }
 
@@ -9822,7 +9637,6 @@ enum LexomorphSelfTest {
                                             keycode: RIGHT_SHIFT_KEYCODE,
                                             flags: CGEventFlags.maskShift.rawValue),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: .pass,
             "Shift alone must pass through for app gestures such as Blender navigation"
@@ -9832,7 +9646,6 @@ enum LexomorphSelfTest {
                                             keycode: RIGHT_SHIFT_KEYCODE,
                                             flags: 0),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: .pass,
             "Shift release must pass through when the history chord never completed"
@@ -9844,7 +9657,6 @@ enum LexomorphSelfTest {
                                              keycode: RIGHT_SHIFT_KEYCODE,
                                              flags: CGEventFlags.maskShift.rawValue),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: .pass,
             "the first key of the history chord must remain available to other apps"
@@ -9854,7 +9666,6 @@ enum LexomorphSelfTest {
                                              keycode: RIGHT_COMMAND_KEYCODE,
                                              flags: commandShift),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: HotkeyTransitionResult(suppress: false, actions: [.showHistory]),
             "right shift then right command should show history without stealing modifiers"
@@ -9864,7 +9675,6 @@ enum LexomorphSelfTest {
                                              keycode: RIGHT_COMMAND_KEYCODE,
                                              flags: CGEventFlags.maskShift.rawValue),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: .pass,
             "history chord should pass the paired right command release"
@@ -9874,7 +9684,6 @@ enum LexomorphSelfTest {
                                              keycode: RIGHT_SHIFT_KEYCODE,
                                              flags: 0),
                                   hotkey: rightCommand,
-                                  triggerMode: .toggle,
                                   isRecording: false),
             equals: .pass,
             "history chord should pass the paired right shift release"
@@ -9886,7 +9695,6 @@ enum LexomorphSelfTest {
                        keycode: RIGHT_SHIFT_KEYCODE,
                        flags: CGEventFlags.maskShift.rawValue),
             hotkey: rightCommand,
-            triggerMode: .toggle,
             isRecording: false
         )
         _ = requiredModifierReleasedFirst.transition(
@@ -9894,7 +9702,6 @@ enum LexomorphSelfTest {
                        keycode: RIGHT_COMMAND_KEYCODE,
                        flags: commandShift),
             hotkey: rightCommand,
-            triggerMode: .toggle,
             isRecording: false
         )
         try expect(
@@ -9903,7 +9710,6 @@ enum LexomorphSelfTest {
                            keycode: RIGHT_SHIFT_KEYCODE,
                            flags: CGEventFlags.maskCommand.rawValue),
                 hotkey: rightCommand,
-                triggerMode: .toggle,
                 isRecording: false
             ),
             equals: .pass,
@@ -9915,7 +9721,6 @@ enum LexomorphSelfTest {
                            keycode: RIGHT_COMMAND_KEYCODE,
                            flags: 0),
                 hotkey: rightCommand,
-                triggerMode: .toggle,
                 isRecording: false
             ),
             equals: .pass,
@@ -9936,7 +9741,6 @@ enum LexomorphSelfTest {
                 correctionHotkey: hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE, modifiers: [.maskControl]),
                 rewriteHotkey: hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE, modifiers: [.maskShift]),
                 rewriteStyleHotkey: hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE, modifiers: [.maskAlternate]),
-                triggerMode: .toggle,
                 isRecording: false
             ),
             equals: .pass,
@@ -9950,7 +9754,6 @@ enum LexomorphSelfTest {
                 hotkey: rightCommand,
                 rewriteHotkey: hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE, modifiers: [.maskShift]),
                 rewriteStyleHotkey: hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE, modifiers: [.maskAlternate]),
-                triggerMode: .toggle,
                 isRecording: false
             ),
             equals: .pass,
@@ -9963,17 +9766,15 @@ enum LexomorphSelfTest {
                                                keycode: RIGHT_COMMAND_KEYCODE,
                                                flags: CGEventFlags.maskCommand.rawValue),
                                     hotkey: rightCommand,
-                                    triggerMode: .toggle,
                                     isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "right command alone should still start toggle dictation"
+            "right command alone should still start dictation"
         )
         try expect(
             commandFirst.transition(for: event(.flagsChanged,
                                                keycode: RIGHT_SHIFT_KEYCODE,
                                                flags: commandShift),
                                     hotkey: rightCommand,
-                                    triggerMode: .toggle,
                                     isRecording: true),
             equals: HotkeyTransitionResult(suppress: false, actions: [.showHistory]),
             "history chord should show history without canceling dictation or stealing Shift"
@@ -9983,7 +9784,6 @@ enum LexomorphSelfTest {
                                                keycode: RIGHT_COMMAND_KEYCODE,
                                                flags: CGEventFlags.maskShift.rawValue),
                                     hotkey: rightCommand,
-                                    triggerMode: .toggle,
                                     isRecording: true),
             equals: .pass,
             "history chord should pass the paired right command release while recording"
@@ -9993,7 +9793,6 @@ enum LexomorphSelfTest {
                                                keycode: RIGHT_SHIFT_KEYCODE,
                                                flags: 0),
                                     hotkey: rightCommand,
-                                    triggerMode: .toggle,
                                     isRecording: true),
             equals: .pass,
             "history chord should pass the paired right shift release"
@@ -10003,7 +9802,6 @@ enum LexomorphSelfTest {
                                                keycode: RIGHT_COMMAND_KEYCODE,
                                                flags: CGEventFlags.maskCommand.rawValue),
                                     hotkey: rightCommand,
-                                    triggerMode: .toggle,
                                     isRecording: true),
             equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
             "right command after the history chord should still stop active dictation"
@@ -10023,7 +9821,6 @@ enum LexomorphSelfTest {
                                         flags: commandShift),
                              hotkey: standard,
                              historyHotkey: history,
-                             triggerMode: .toggle,
                              isRecording: true),
             equals: HotkeyTransitionResult(suppress: true, actions: [.showHistory]),
             "a user-configured history shortcut should open history without stopping recording"
@@ -10032,7 +9829,6 @@ enum LexomorphSelfTest {
             state.transition(for: event(.keyUp, keycode: 40),
                              hotkey: standard,
                              historyHotkey: history,
-                             triggerMode: .toggle,
                              isRecording: true),
             equals: .suppressOnly,
             "a configurable history shortcut should suppress its paired release"
@@ -10042,22 +9838,21 @@ enum LexomorphSelfTest {
     /// Covers the correction-toggle hotkey added alongside
     /// LLMPostprocessingCoordinator's delayed-unload feature. Its default
     /// (bare Left Command, HotkeyListener.correctionHotkey) is deliberately
-    /// built on a DIFFERENT physical key than dictation/enter/history (all
+    /// built on a DIFFERENT physical key than dictation/history (all
     /// Right Command-based) -- see that default's own doc comment for why
     /// sharing Right Command caused it to spuriously fire during an
-    /// unrelated custom enter-chord's modifier press during development.
+    /// unrelated chord's modifier press during development.
     private static func testConfigurableCorrectionShortcut() throws {
         let standard = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE)
         var state = HotkeyTransitionState()
 
         // Deliberately unrelated to dictation -- fires even mid-recording,
-        // and must not disturb it (no reset of the recording/enter state).
+        // and must not disturb it (no reset of the dictation gesture).
         try expect(
             state.transition(for: event(.flagsChanged,
                                         keycode: LEFT_COMMAND_KEYCODE,
                                         flags: CGEventFlags.maskCommand.rawValue),
                              hotkey: standard,
-                             triggerMode: .hold,
                              isRecording: true),
             equals: HotkeyTransitionResult(suppress: true, actions: [.toggleCorrection]),
             "the default correction hotkey (bare Left Command) should fire even mid-recording"
@@ -10067,7 +9862,6 @@ enum LexomorphSelfTest {
                                         keycode: LEFT_COMMAND_KEYCODE,
                                         flags: 0),
                              hotkey: standard,
-                             triggerMode: .hold,
                              isRecording: true),
             equals: .suppressOnly,
             "the correction hotkey's release should be suppressed, not passed through"
@@ -10081,7 +9875,6 @@ enum LexomorphSelfTest {
             customState.transition(for: event(.keyDown, keycode: 96),
                                    hotkey: standard,
                                    correctionHotkey: customCorrection,
-                                   triggerMode: .hold,
                                    isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.toggleCorrection]),
             "a user-configured correction shortcut should fire"
@@ -10113,7 +9906,6 @@ enum LexomorphSelfTest {
                              hotkey: standard,
                              rewriteHotkey: defaultRewriteToggle,
                              rewriteStyleHotkey: defaultRewriteStyle,
-                             triggerMode: .hold,
                              isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.toggleRewrite]),
             "the default rewrite toggle hotkey (F13) should fire .toggleRewrite, intercepted"
@@ -10123,7 +9915,6 @@ enum LexomorphSelfTest {
                              hotkey: standard,
                              rewriteHotkey: defaultRewriteToggle,
                              rewriteStyleHotkey: defaultRewriteStyle,
-                             triggerMode: .hold,
                              isRecording: false),
             equals: .suppressOnly,
             "the rewrite toggle hotkey's release should be suppressed"
@@ -10136,7 +9927,6 @@ enum LexomorphSelfTest {
                                   hotkey: standard,
                                   rewriteHotkey: defaultRewriteToggle,
                                   rewriteStyleHotkey: defaultRewriteStyle,
-                                  triggerMode: .hold,
                                   isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.cycleRewriteStyle]),
             "the default rewrite style hotkey (F14) should fire .cycleRewriteStyle"
@@ -10152,7 +9942,6 @@ enum LexomorphSelfTest {
                                    hotkey: standard,
                                    rewriteHotkey: customToggle,
                                    rewriteStyleHotkey: customStyle,
-                                   triggerMode: .hold,
                                    isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.toggleRewrite]),
             "a user-configured rewrite toggle shortcut should fire"
@@ -10162,7 +9951,6 @@ enum LexomorphSelfTest {
                                    hotkey: standard,
                                    rewriteHotkey: customToggle,
                                    rewriteStyleHotkey: customStyle,
-                                   triggerMode: .hold,
                                    isRecording: false),
             equals: HotkeyTransitionResult(suppress: true, actions: [.cycleRewriteStyle]),
             "a user-configured rewrite style shortcut should fire"
@@ -10244,150 +10032,109 @@ enum LexomorphSelfTest {
                    "the activation action must carry the custom style's id")
     }
 
-    private static func testOptionCommandEnterChordStopsWithEnter() throws {
+    /// One key, two gestures: a tap keeps the recording on until the next
+    /// press, a hold ends it on release and presses Enter.
+    private static func testTapAndHoldGestures() throws {
+        let f5 = hotkeyChoice(forKeycode: 96)
         let rightCommand = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE)
-        let alternate = CGEventFlags.maskAlternate.rawValue
-        let commandAlternate = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskAlternate.rawValue
+        let command = CGEventFlags.maskCommand.rawValue
 
-        var state = HotkeyTransitionState()
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_OPTION_KEYCODE,
-                                        flags: alternate),
-                             hotkey: rightCommand,
-                             triggerMode: .toggle,
-                             isRecording: true),
-            equals: .pass,
-            "right Option alone must remain available while recording"
-        )
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_COMMAND_KEYCODE,
-                                        flags: commandAlternate),
-                             hotkey: rightCommand,
-                             triggerMode: .toggle,
-                             isRecording: true),
-            equals: HotkeyTransitionResult(suppress: false, actions: [.releaseAlternate]),
-            "right Option + right Command should stop dictation without stealing modifiers"
-        )
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_COMMAND_KEYCODE,
-                                        flags: alternate),
-                             hotkey: rightCommand,
-                             triggerMode: .toggle,
-                             isRecording: false),
-            equals: .pass,
-            "enter chord should pass the paired right command release"
-        )
-        try expect(
-            state.transition(for: event(.flagsChanged,
-                                        keycode: RIGHT_OPTION_KEYCODE,
-                                        flags: 0),
-                             hotkey: rightCommand,
-                             triggerMode: .toggle,
-                             isRecording: false),
-            equals: .pass,
-            "enter chord should pass the paired right Option release"
-        )
+        func actions(_ state: inout HotkeyTransitionState, _ event: HotkeyEventSnapshot,
+                     _ hotkey: HotkeyChoice, recording: Bool, canStart: Bool = true) -> [HotkeyTransitionAction] {
+            state.transition(for: event, hotkey: hotkey, isRecording: recording,
+                             canStartRecording: canStart).actions
+        }
 
-    }
+        // Tap, then tap again: inserted, no Enter, however long the second press lasts.
+        var tap = HotkeyTransitionState()
+        try expect(actions(&tap, event(.keyDown, keycode: 96, at: 10), f5, recording: false),
+                   equals: [.press], "the key going down starts the recording")
+        try expect(actions(&tap, event(.keyUp, keycode: 96, at: 10.15), f5, recording: true),
+                   equals: [], "a tap keeps the recording on")
+        try expect(tap.phase, equals: .latched, "a tap latches the recording")
+        try expect(actions(&tap, event(.keyDown, keycode: 96, at: 20), f5, recording: true),
+                   equals: [.release], "the next press inserts without Enter, at once")
+        try expect(actions(&tap, event(.keyUp, keycode: 96, at: 22), f5, recording: false),
+                   equals: [], "letting go of the finishing press does nothing, even after a hold")
+        try expect(actions(&tap, event(.keyDown, keycode: 96, at: 30), f5, recording: false),
+                   equals: [.press], "the next dictation starts on the first press")
 
-    private static func testEnterShortcutModeSelection() throws {
-        try expect(
-            shouldPressEnterAfterDictation(shortcut: .standard,
-                                           primaryBehavior: .insert),
-            equals: false,
-            "insert mode should make the primary shortcut finish without Enter"
-        )
-        try expect(
-            shouldPressEnterAfterDictation(shortcut: .alternate,
-                                           primaryBehavior: .insert),
-            equals: true,
-            "the alternate shortcut should invert insert mode"
-        )
-        try expect(
-            shouldPressEnterAfterDictation(shortcut: .standard,
-                                           primaryBehavior: .insertAndEnter),
-            equals: true,
-            "insert-and-Enter mode should make the primary shortcut press Enter"
-        )
-        try expect(
-            shouldPressEnterAfterDictation(shortcut: .alternate,
-                                           primaryBehavior: .insertAndEnter),
-            equals: false,
-            "the alternate shortcut should invert insert-and-Enter mode"
-        )
+        // Hold: Enter on release. The threshold itself counts as a hold.
+        for (held, expected) in [(DICTATION_KEY_HOLD_SECONDS - 0.01, [HotkeyTransitionAction]()),
+                                 (DICTATION_KEY_HOLD_SECONDS, [.releaseAndSend]),
+                                 (30, [.releaseAndSend])] {
+            var hold = HotkeyTransitionState()
+            _ = actions(&hold, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, flags: command), rightCommand,
+                        recording: false)
+            try expect(hold.isDictationKeyHeld, equals: true, "the key is known to be held")
+            try expect(actions(&hold, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, at: held),
+                               rightCommand, recording: true),
+                       equals: expected, "release after \(held) s")
+        }
 
-        var state = HotkeyTransitionState()
-        let primary = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE)
-        let alternate = hotkeyChoice(forKeycode: 96)
-        try expect(
-            state.transition(for: event(.keyDown, keycode: alternate.keycode),
-                             hotkey: primary,
-                             enterHotkey: alternate,
-                             alternateCompletionEnabled: false,
-                             triggerMode: .toggle,
-                             isRecording: true),
-            equals: .pass,
-            "a disabled alternate shortcut should not be intercepted"
-        )
-    }
+        // Autorepeat does not restart the clock.
+        var repeated = HotkeyTransitionState()
+        _ = actions(&repeated, event(.keyDown, keycode: 96, at: 0), f5, recording: false)
+        _ = actions(&repeated, event(.keyDown, keycode: 96, isAutoRepeat: true, at: 0.9), f5, recording: true)
+        try expect(actions(&repeated, event(.keyUp, keycode: 96, at: 1), f5, recording: true),
+                   equals: [.releaseAndSend], "autorepeat must not turn a hold into a tap")
 
-    private static func testTogglePressFlipsOnceAndReleaseIsNoOp() throws {
-        var state = HotkeyTransitionState()
-        let f5 = hotkeyChoice(forKeycode: 96)
+        // A press the app rejects leaves nothing behind, tapped or held.
+        for held in [0.1, 2.0] {
+            var busy = HotkeyTransitionState()
+            try expect(actions(&busy, event(.keyDown, keycode: 96), f5, recording: false, canStart: false),
+                       equals: [.rejectedBusyPress], "a busy press is rejected with feedback")
+            try expect(actions(&busy, event(.keyUp, keycode: 96, at: held), f5, recording: false),
+                       equals: [], "the rejected press's release does nothing")
+            try expect(actions(&busy, event(.keyDown, keycode: 96, at: 5), f5, recording: false),
+                       equals: [.press], "the press after a rejected one starts at once")
+        }
 
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "first toggle press should start"
-        )
-        try expect(
-            state.transition(for: event(.keyUp, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: false),
-            equals: .suppressOnly,
-            "toggle release should be a no-op"
-        )
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
-            "second toggle press should stop"
-        )
-    }
+        // The recording ended by itself (time limit, lost permission, failed
+        // start) while the key was down: the release must not send anything.
+        var ended = HotkeyTransitionState()
+        _ = actions(&ended, event(.keyDown, keycode: 96), f5, recording: false)
+        ended.resetDictationGesture()
+        try expect(actions(&ended, event(.keyUp, keycode: 96, at: 3), f5, recording: false),
+                   equals: [], "a release after the recording has ended does nothing")
 
-    private static func testToggleGatedPressDoesNotFlipToggleState() throws {
-        var state = HotkeyTransitionState()
-        let f5 = hotkeyChoice(forKeycode: 96)
+        // Escape while holding cancels, and letting go afterwards sends nothing.
+        var cancelled = HotkeyTransitionState()
+        _ = actions(&cancelled, event(.keyDown, keycode: 96), f5, recording: false)
+        try expect(actions(&cancelled, event(.keyDown, keycode: ESCAPE_KEYCODE, at: 1), f5, recording: true),
+                   equals: [.cancel], "Escape cancels a held dictation")
+        try expect(actions(&cancelled, event(.keyUp, keycode: 96, at: 2), f5, recording: true),
+                   equals: [], "letting go after Escape does nothing")
 
-        // A press the app would reject (e.g. a transcription in
-        // flight) must suppress the key but not flip the toggle —
-        // otherwise the next press emits a swallowed .release and
-        // only the third press records.
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: false, canStartRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.rejectedBusyPress]),
-            "gated toggle press should suppress without flipping state but emit rejectedBusyPress for feedback"
-        )
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: false, canStartRecording: true),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "press after a gated press should start immediately"
-        )
-        // The stop-side press must NOT be gated: once a recording is
-        // active (canStartRecording is false by definition), the
-        // press still has to stop it.
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .toggle, isRecording: true, canStartRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.release]),
-            "gate must not block the toggle press that stops a recording"
-        )
-        // Hold mode ignores the gate entirely — handlePress discarding
-        // the press leaves no state behind in hold mode.
-        try expect(
-            state.transition(for: event(.keyDown, keycode: f5.keycode), hotkey: f5, triggerMode: .hold, isRecording: false, canStartRecording: false),
-            equals: HotkeyTransitionResult(suppress: true, actions: [.press]),
-            "hold-mode press should be unaffected by the gate"
-        )
+        // Right Command + V and the like are shortcuts, never a message.
+        var shortcut = HotkeyTransitionState()
+        _ = actions(&shortcut, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, flags: command), rightCommand,
+                    recording: false)
+        try expect(shortcut.transition(for: event(.keyDown, keycode: 9, flags: command, at: 0.5),
+                                       hotkey: rightCommand, isRecording: true),
+                   equals: .pass, "another key reaches the app")
+        try expect(actions(&shortcut, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, at: 1), rightCommand,
+                           recording: true),
+                   equals: [], "a keyboard shortcut must not end in Enter")
+
+        // The history chord built on the held key: same.
+        var history = HotkeyTransitionState()
+        _ = actions(&history, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, flags: command), rightCommand,
+                    recording: false)
+        let commandShift = command | CGEventFlags.maskShift.rawValue
+        try expect(actions(&history, event(.flagsChanged, keycode: RIGHT_SHIFT_KEYCODE, flags: commandShift, at: 0.6),
+                           rightCommand, recording: true),
+                   equals: [.showHistory], "the chord still opens the history")
+        try expect(history.phase, equals: .latched, "the recording goes on until the next press")
+
+        // The tap was off when the key came up: no guessing, no Enter.
+        var missed = HotkeyTransitionState()
+        _ = actions(&missed, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, flags: command), rightCommand,
+                    recording: false)
+        missed.dictationKeyReleaseMissed()
+        try expect(actions(&missed, event(.flagsChanged, keycode: RIGHT_COMMAND_KEYCODE, flags: command, at: 9),
+                           rightCommand, recording: true),
+                   equals: [.release], "the next press ends the recording without Enter")
     }
 
     private static func testEscapePassesThroughWhenNotRecording() throws {
@@ -10395,17 +10142,17 @@ enum LexomorphSelfTest {
         let f5 = hotkeyChoice(forKeycode: 96)
 
         try expect(
-            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE), hotkey: f5, isRecording: false),
             equals: .pass,
             "Escape keyDown should pass through when not recording"
         )
         try expect(
-            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE, isAutoRepeat: true), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE, isAutoRepeat: true), hotkey: f5, isRecording: false),
             equals: .pass,
             "Escape autorepeat should pass through when not recording"
         )
         try expect(
-            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, isRecording: false),
             equals: .pass,
             "Escape keyUp should pass through when not recording"
         )
@@ -10416,22 +10163,22 @@ enum LexomorphSelfTest {
         let f5 = hotkeyChoice(forKeycode: 96)
 
         try expect(
-            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE), hotkey: f5, triggerMode: .hold, isRecording: true),
+            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE), hotkey: f5, isRecording: true),
             equals: HotkeyTransitionResult(suppress: true, actions: [.cancel]),
             "Escape keyDown should suppress and cancel while recording"
         )
         try expect(
-            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE, isAutoRepeat: true), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyDown, keycode: ESCAPE_KEYCODE, isAutoRepeat: true), hotkey: f5, isRecording: false),
             equals: .suppressOnly,
             "Escape autorepeat from a canceled press should stay suppressed"
         )
         try expect(
-            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, isRecording: false),
             equals: .suppressOnly,
             "paired Escape keyUp should stay suppressed after cancel"
         )
         try expect(
-            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, triggerMode: .hold, isRecording: false),
+            state.transition(for: event(.keyUp, keycode: ESCAPE_KEYCODE), hotkey: f5, isRecording: false),
             equals: .pass,
             "later Escape keyUp should pass through once the canceled press is complete"
         )
@@ -10800,13 +10547,15 @@ enum LexomorphSelfTest {
         _ type: CGEventType,
         keycode: CGKeyCode,
         flags: UInt64 = 0,
-        isAutoRepeat: Bool = false
+        isAutoRepeat: Bool = false,
+        at timestamp: TimeInterval = 0
     ) -> HotkeyEventSnapshot {
         HotkeyEventSnapshot(
             typeRawValue: type.rawValue,
             keycode: keycode,
             flagsRawValue: flags,
-            isAutoRepeat: isAutoRepeat
+            isAutoRepeat: isAutoRepeat,
+            timestamp: timestamp
         )
     }
 

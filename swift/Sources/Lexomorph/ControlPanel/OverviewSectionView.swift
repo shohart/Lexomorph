@@ -77,10 +77,9 @@ extension LexomorphControlPanelApp {
         text.addArrangedSubview(titleLine)
 
         let hk = localizedHotkeyName(settings.configuredHotkey, language: language)
-        let triggerShort = localizedTriggerModeShort(settings.triggerMode)
         let engine = settings.speechModelProfile.shortName
         let detail = panelLabel(
-            "\(presentation.detail)\n\(hk) (\(triggerShort)) · \(engine)",
+            "\(presentation.detail)\n\(hk) · \(engine)",
             size: 11.5,
             color: .secondaryLabelColor
         )

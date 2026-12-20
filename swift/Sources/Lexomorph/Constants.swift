@@ -34,6 +34,10 @@ let ESCAPE_KEYCODE: CGKeyCode = 53
 let RETURN_KEYCODE: CGKeyCode = 36
 let ENTER_AFTER_INSERT_DELAY_NANOSECONDS: UInt64 = 120_000_000
 let MIN_CLIP_SECONDS: Double = 0.25
+/// The dictation key held at least this long is push-to-talk (insert + Enter
+/// on release); shorter is a tap that keeps the recording on. Deliberately on
+/// the long side: a slow tap taken for a hold would send a message.
+let DICTATION_KEY_HOLD_SECONDS: TimeInterval = 0.4
 let UPDATE_CHECK_FIRST_DELAY_SECONDS: TimeInterval = 30
 let UPDATE_CHECK_INTERVAL_SECONDS: TimeInterval = 6 * 3600  // 6h
 let UPDATE_REMIND_LATER_SECONDS: TimeInterval = 24 * 3600  // 24h

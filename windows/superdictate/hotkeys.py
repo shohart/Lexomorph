@@ -149,25 +149,36 @@ VK_S = 0x53
 DEFAULT_CORRECTION_HOTKEY = HotkeyChoice(VK_C, MOD_CTRL | MOD_ALT)
 DEFAULT_REWRITE_HOTKEY = HotkeyChoice(VK_R, MOD_CTRL | MOD_ALT)
 DEFAULT_REWRITE_STYLE_HOTKEY = HotkeyChoice(VK_S, MOD_CTRL | MOD_ALT)
-# The alternate finish ("enterHotkey" on macOS, Right Command + Option
-# there): pressed while a recording runs, it ends it and finishes the other
-# way -- pastes and presses Enter when the primary shortcut only pastes, and
-# the reverse. Built on the dictation key, like the macOS default, so it is
-# the same key with one modifier more.
-DEFAULT_ENTER_HOTKEY = HotkeyChoice(VK_RCONTROL, MOD_ALT)
+#: The dictation key held at least this long is push-to-talk (insert + Enter
+#: on release); shorter is a tap that keeps the recording on. Deliberately on
+#: the long side: a slow tap taken for a hold would send a message. Same value
+#: as macOS DICTATION_KEY_HOLD_SECONDS.
+DICTATION_KEY_HOLD_MS = 400
 
 
-class TriggerMode(str, Enum):
-    HOLD = "hold"
-    TOGGLE = "toggle"
+class _Phase(Enum):
+    """One key, two gestures (macOS ``DictationKeyPhase``).
+
+    Tap: the recording stays on until the next press, which inserts the text.
+    Hold: it lasts while the key is down; letting go inserts the text and
+    presses Enter. The recording starts on the key going down either way, so
+    nothing is lost while the gesture is still unknown, and whatever is
+    ambiguous counts as a tap: an extra press fixes that, a sent message
+    cannot be unsent.
+    """
+
+    IDLE = "idle"
+    HELD = "held"
+    LATCHED = "latched"
 
 
 class Action(str, Enum):
     PRESS = "press"
+    # Finish and insert the text.
     RELEASE = "release"
-    # Ends the recording with the opposite completion behaviour
-    # (macOS .releaseAlternate).
-    RELEASE_ALTERNATE = "release_alternate"
+    # Finish, insert the text and press Enter: the key was held while
+    # speaking and has been let go (macOS .releaseAndSend).
+    RELEASE_AND_SEND = "release_and_send"
     CANCEL = "cancel"
     SHOW_HISTORY = "show_history"
     SHOW_EDITOR = "show_editor"
@@ -203,6 +214,9 @@ class _Event:
     is_down: bool
     modifiers: int  # full modifier mask *after* applying this event
     is_repeat: bool = False
+    #: The event's own time in ms (a wrapping DWORD), not the time the hook
+    #: got round to it.
+    time_ms: int = 0
 
 
 @dataclass
@@ -330,12 +344,11 @@ class HotkeyStateMachine:
         self._correction = _ShortcutState()
         self._rewrite = _ShortcutState()
         self._rewrite_style = _ShortcutState()
-        self._enter = _ShortcutState()
         self._styles: dict[str, _ShortcutState] = {}
-        self._toggle_active = False
+        self._phase = _Phase.IDLE
+        self._held_since = 0
         self._suppress_escape_up = False
         self._suppress_return_up = False
-        self._was_recording = False
 
     def reset_all(self) -> None:
         self._standard.reset()
@@ -344,22 +357,26 @@ class HotkeyStateMachine:
         self._correction.reset()
         self._rewrite.reset()
         self._rewrite_style.reset()
-        self._enter.reset()
         self._styles.clear()
-        self._toggle_active = False
+        self._phase = _Phase.IDLE
+        self._held_since = 0
         self._suppress_escape_up = False
         self._suppress_return_up = False
-        self._was_recording = False
 
-    def reset_toggle(self) -> None:
-        self._toggle_active = False
+    @property
+    def is_dictation_key_held(self) -> bool:
+        return self._phase is _Phase.HELD
+
+    def reset_gesture(self) -> None:
+        """The recording ended some other way. A key that is still down then
+        finishes nothing when it comes up."""
+        self._phase = _Phase.IDLE
 
     def transition(
         self,
         event: _Event,
         *,
         hotkey: HotkeyChoice,
-        trigger_mode: TriggerMode,
         is_recording: bool,
         can_start_recording: bool = True,
         history_hotkey: HotkeyChoice = DEFAULT_HISTORY_HOTKEY,
@@ -367,31 +384,13 @@ class HotkeyStateMachine:
         correction_hotkey: HotkeyChoice = DEFAULT_CORRECTION_HOTKEY,
         rewrite_hotkey: HotkeyChoice = DEFAULT_REWRITE_HOTKEY,
         rewrite_style_hotkey: HotkeyChoice = DEFAULT_REWRITE_STYLE_HOTKEY,
-        enter_hotkey: Optional[HotkeyChoice] = None,
         learn_pending: bool = False,
         style_hotkeys: Optional[dict] = None,
     ) -> _Result:
-        # Recording-start edge (macOS adoptPrimaryModifierDown): an
-        # alternate finish built on the dictation key itself has that key
-        # down already -- pressing it is what started the recording -- but
-        # its state only listens while recording, so it never saw the
-        # press. Adopted here, the first modifier pressed mid-recording can
-        # complete the chord. Harmless when the key is up by now: the chord
-        # still needs the real modifier state to match.
-        if (is_recording and not self._was_recording and enter_hotkey is not None
-                and hotkey.is_modifier and enter_hotkey.vk == hotkey.vk):
-            self._enter.primary_down = True
-        self._was_recording = is_recording
-
         if event.vk == VK_ESCAPE:
             return self._transition_escape(event, is_recording, learn_pending)
         if event.vk == VK_RETURN and (learn_pending or self._suppress_return_up):
             return self._transition_learn_return(event, is_recording, learn_pending)
-
-        if enter_hotkey is not None and (is_recording or self._enter.is_engaged):
-            finished = self._transition_enter(event, is_recording, enter_hotkey)
-            if finished is not None:
-                return finished
 
         # The chords are tried before the bare dictation key, and this is
         # not a nicety: quick history is built on the dictation key itself,
@@ -432,45 +431,42 @@ class HotkeyStateMachine:
         elif self._styles:
             self._styles.clear()
 
+        # Another key while a bare modifier is down is a keyboard shortcut or a
+        # slip, not push-to-talk: never finish it with Enter.
+        if (self._phase is _Phase.HELD and hotkey.is_modifier and event.is_down
+                and event.vk not in MODIFIER_VK_FLAG):
+            self._phase = _Phase.LATCHED
+
         consumed = self._standard.consume(event, hotkey)
-        if consumed.edge == _Edge.PASS:
-            return _PASS
+        action: Optional[Action] = None
+        if consumed.edge == _Edge.PRESS:
+            action = self._dictation_key_pressed(event, is_recording, can_start_recording)
+        elif consumed.edge == _Edge.RELEASE:
+            action = self._dictation_key_released(event)
+        return _Result(consumed.suppress, [] if action is None else [action])
 
-        if trigger_mode == TriggerMode.HOLD:
-            actions: list[Action] = []
-            if consumed.edge == _Edge.PRESS:
-                actions.append(Action.PRESS)
-            elif consumed.edge == _Edge.RELEASE:
-                actions.append(Action.RELEASE)
-            return _Result(consumed.suppress, actions)
-
-        # Toggle: every press flips, releases are no-ops.
-        if consumed.edge != _Edge.PRESS:
-            return _Result(consumed.suppress, [])
-        if self._toggle_active:
-            self._toggle_active = False
-            return _Result(consumed.suppress, [Action.RELEASE])
+    def _dictation_key_pressed(self, event: _Event, is_recording: bool,
+                               can_start_recording: bool) -> Action:
+        if self._phase is not _Phase.IDLE or is_recording:
+            # Also ends a recording started from the tray.
+            self._phase = _Phase.IDLE
+            return Action.RELEASE
         if not can_start_recording:
-            # A press the app would reject must not flip the toggle,
-            # otherwise the next press emits a discarded .release and
-            # only the third press records.
-            return _Result(consumed.suppress, [Action.REJECTED_BUSY_PRESS])
-        self._toggle_active = True
-        return _Result(consumed.suppress, [Action.PRESS])
+            # A press the app would reject must not start a gesture.
+            return Action.REJECTED_BUSY_PRESS
+        self._phase = _Phase.HELD
+        self._held_since = event.time_ms
+        return Action.PRESS
 
-    def _transition_enter(self, event: _Event, is_recording: bool,
-                          enter_hotkey: HotkeyChoice) -> Optional[_Result]:
-        """The alternate finish: only while recording (or finishing a chord
-        it started), so outside a recording its keys belong to everything
-        else. ``None`` when the event was not its."""
-        consumed = self._enter.consume(event, enter_hotkey)
-        if consumed.edge == _Edge.PRESS and is_recording:
-            self._standard.reset()
-            self._toggle_active = False
-            return _Result(consumed.suppress, [Action.RELEASE_ALTERNATE])
-        if consumed.edge != _Edge.PASS and consumed.suppress:
-            return _suppress_only()
-        return None
+    def _dictation_key_released(self, event: _Event) -> Optional[Action]:
+        if self._phase is not _Phase.HELD:
+            return None
+        held_ms = (event.time_ms - self._held_since) & 0xFFFFFFFF
+        if held_ms < DICTATION_KEY_HOLD_MS:
+            self._phase = _Phase.LATCHED
+            return None
+        self._phase = _Phase.IDLE
+        return Action.RELEASE_AND_SEND
 
     def _transition_chord(
         self, state: _ShortcutState, event: _Event, is_recording: bool,
@@ -484,8 +480,12 @@ class HotkeyStateMachine:
         consumed = state.consume(event, shortcut)
         if consumed.edge == _Edge.PRESS:
             self._standard.reset()
-            if not is_recording:
-                self._toggle_active = False
+            if self._phase is _Phase.HELD:
+                # The chord took the key over; the recording it started on
+                # the way in goes on until the next press.
+                self._phase = _Phase.LATCHED
+            elif not is_recording:
+                self._phase = _Phase.IDLE
             return _Result(consumed.suppress, [action])
         if consumed.edge in (_Edge.RELEASE, _Edge.SUPPRESS) and consumed.suppress:
             return _suppress_only()
@@ -506,6 +506,7 @@ class HotkeyStateMachine:
                     return _Result(True, [Action.LEARN_CANCEL])
                 return _PASS
             self._suppress_escape_up = True
+            self._phase = _Phase.IDLE
             return _suppress_only() if event.is_repeat else _Result(True, [Action.CANCEL])
         if self._suppress_escape_up:
             self._suppress_escape_up = False
@@ -644,9 +645,6 @@ class HotkeyListener:
         self.rewrite_style_hotkey = DEFAULT_REWRITE_STYLE_HOTKEY
         #: Custom rewrite modes' shortcuts, ``{style id: HotkeyChoice}``.
         self.style_hotkeys: dict[str, HotkeyChoice] = {}
-        #: None turns the alternate finish off.
-        self.enter_hotkey: Optional[HotkeyChoice] = DEFAULT_ENTER_HOTKEY
-        self.trigger_mode = TriggerMode.TOGGLE
         self.is_recording_active: Callable[[], bool] = lambda: False
         self.can_start_recording: Callable[[], bool] = lambda: True
         #: The learn pill is waiting for Enter or Escape.
@@ -687,9 +685,13 @@ class HotkeyListener:
             self._down_keys.clear()
             self._phantom_ctrl_down = False
 
-    def reset_toggle(self) -> None:
+    def reset_gesture(self) -> None:
         with self._lock:
-            self._machine.reset_toggle()
+            self._machine.reset_gesture()
+
+    def is_dictation_key_held(self) -> bool:
+        """The dictation key is physically down and its recording is running."""
+        return self._machine.is_dictation_key_held
 
     # -- internals ---------------------------------------------------
 
@@ -791,7 +793,7 @@ class HotkeyListener:
 
             event = _Event(vk=vk, is_down=is_down,
                            modifiers=self._modifier_mask(vk, is_down),
-                           is_repeat=is_repeat)
+                           is_repeat=is_repeat, time_ms=info.time)
             try:
                 result = self._machine.transition(
                     event,
@@ -801,8 +803,6 @@ class HotkeyListener:
                     correction_hotkey=self.correction_hotkey,
                     rewrite_hotkey=self.rewrite_hotkey,
                     rewrite_style_hotkey=self.rewrite_style_hotkey,
-                    enter_hotkey=self.enter_hotkey,
-                    trigger_mode=self.trigger_mode,
                     is_recording=self.is_recording_active(),
                     can_start_recording=self.can_start_recording(),
                     learn_pending=self.is_learn_pending(),

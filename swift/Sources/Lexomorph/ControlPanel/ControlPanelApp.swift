@@ -966,22 +966,10 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         refresh(force: true)
     }
 
-    @objc func selectTriggerModeDraft(_ sender: NSPopUpButton) {
-        guard let raw = sender.selectedItem?.representedObject as? String,
-              let mode = TriggerMode(rawValue: raw) else { return }
-        applyLiveSetting({ $0.triggerMode = mode }, updateDraft: { $0.triggerMode = mode })
-    }
-
     @objc func selectDictationLanguageDraft(_ sender: NSPopUpButton) {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let lang = DictationLanguage(rawValue: raw) else { return }
         applyLiveSetting({ $0.dictationLanguage = lang }, updateDraft: { $0.dictationLanguage = lang })
-    }
-
-    @objc func selectPrimaryCompletionBehavior(_ sender: NSSegmentedControl) {
-        let behavior: DictationCompletionBehavior = sender.selectedSegment == 1 ? .insertAndEnter : .insert
-        applyLiveSetting({ $0.primaryCompletionBehavior = behavior },
-                         updateDraft: { $0.primaryCompletionBehavior = behavior })
     }
 
     @objc func selectEnterDelay(_ sender: NSPopUpButton) {
@@ -1390,10 +1378,6 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         stageSetting { $0.speechModelProfile = profile }
     }
 
-    @objc func toggleAlternateCompletion(_ sender: NSSwitch) {
-        stageSetting { $0.alternateCompletionEnabled = sender.state == .on }
-    }
-
     @objc func selectInputDeviceDraft(_ sender: NSPopUpButton) {
         guard let preference = sender.selectedItem?.representedObject as? String else { return }
         stageSetting { $0.inputDevicePreference = preference }
@@ -1481,8 +1465,6 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         let persisted = settingsDraftBaseline ?? ControlPanelSettingsDraft(settings: settings)
         return draft.speechModelProfile != persisted.speechModelProfile
             || draft.dictationHotkey != persisted.dictationHotkey
-            || draft.alternateCompletionHotkey != persisted.alternateCompletionHotkey
-            || draft.alternateCompletionEnabled != persisted.alternateCompletionEnabled
             || draft.historyHotkey != persisted.historyHotkey
             || draft.correctionHotkey != persisted.correctionHotkey
             || draft.rewriteToggleHotkey != persisted.rewriteToggleHotkey
@@ -1495,26 +1477,14 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
     }
 
     func settingsValidationMessage(_ draft: ControlPanelSettingsDraft) -> String? {
-        var pairs: [(HotkeyChoice, HotkeyChoice, Bool)] = [
-            (draft.dictationHotkey, draft.historyHotkey, true),
-            (draft.dictationHotkey, draft.correctionHotkey, true),
-            (draft.correctionHotkey, draft.historyHotkey, true),
+        let pairs: [(HotkeyChoice, HotkeyChoice)] = [
+            (draft.dictationHotkey, draft.historyHotkey),
+            (draft.dictationHotkey, draft.correctionHotkey),
+            (draft.correctionHotkey, draft.historyHotkey),
         ]
-        if draft.alternateCompletionEnabled {
-            pairs.append((draft.dictationHotkey, draft.alternateCompletionHotkey, false))
-            pairs.append((draft.alternateCompletionHotkey, draft.historyHotkey, true))
-            pairs.append((draft.correctionHotkey, draft.alternateCompletionHotkey, true))
-        }
-        for (first, second, allowModifierPrefix) in pairs {
-            if hotkeysConflict(first, second) {
-                return t("Сочетания для диктовки, завершения, истории и коррекции должны отличаться.",
-                         "Dictation, finish, history, and correction shortcuts must be different.")
-            }
-            if !allowModifierPrefix &&
-                (hotkeyIsModifierPrefix(first, of: second) || hotkeyIsModifierPrefix(second, of: first)) {
-                return t("Одна активная комбинация не должна быть частью другой.",
-                         "One active shortcut cannot be a prefix of another.")
-            }
+        if pairs.contains(where: { hotkeysConflict($0, $1) }) {
+            return t("Сочетания для диктовки, истории и коррекции должны отличаться.",
+                     "Dictation, history, and correction shortcuts must be different.")
         }
         return nil
     }
@@ -1531,12 +1501,10 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         let restartRequired = settingsRestartRequired(draft)
 
         settings.setConfiguredHotkey(draft.dictationHotkey)
-        settings.setConfiguredEnterHotkey(draft.alternateCompletionHotkey)
         settings.setConfiguredHistoryHotkey(draft.historyHotkey)
         settings.setConfiguredCorrectionHotkey(draft.correctionHotkey)
         settings.setConfiguredRewriteToggleHotkey(draft.rewriteToggleHotkey)
         settings.setConfiguredRewriteStyleHotkey(draft.rewriteStyleHotkey)
-        settings.alternateCompletionEnabled = draft.alternateCompletionEnabled
         settings.speechModelProfile = draft.speechModelProfile
         settings.inputDevice = draft.inputDevicePreference
         settings.autoStopOnSilenceEnabled = draft.autoStopOnSilenceEnabled
@@ -1622,7 +1590,6 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
         let recorderTitle: String
         switch kind {
         case .dictation: recorderTitle = t("Новое сочетание для диктовки", "New Dictation Shortcut")
-        case .alternateCompletion: recorderTitle = t("Дополнительное сочетание завершения", "Alternative Finish Shortcut")
         case .history: recorderTitle = t("Новое сочетание для истории", "New History Shortcut")
         case .correction: recorderTitle = t("Новое сочетание для коррекции", "New Correction Shortcut")
         case .rewriteToggle: recorderTitle = t("Новое сочетание для рерайта", "New Rewrite Shortcut")
@@ -1638,7 +1605,6 @@ final class LexomorphControlPanelApp: NSObject, NSApplicationDelegate, NSWindowD
             self.stageSetting { draft in
                 switch kind {
                 case .dictation: draft.dictationHotkey = selected
-                case .alternateCompletion: draft.alternateCompletionHotkey = selected
                 case .history: draft.historyHotkey = selected
                 case .correction: draft.correctionHotkey = selected
                 case .rewriteToggle: draft.rewriteToggleHotkey = selected

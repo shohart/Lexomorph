@@ -26,6 +26,10 @@ struct HotkeyEventSnapshot: Sendable {
     let keycode: CGKeyCode
     let flagsRawValue: UInt64
     let isAutoRepeat: Bool
+    /// When the key moved, in seconds since startup. Taken from the event
+    /// itself, not from the clock at delivery: starting a recording can hold
+    /// the main thread long enough to make a short tap look like a hold.
+    var timestamp: TimeInterval = 0
 
     var flags: CGEventFlags {
         CGEventFlags(rawValue: flagsRawValue)
@@ -447,12 +451,15 @@ func hotkeyFlags(from modifiers: NSEvent.ModifierFlags) -> CGEventFlags {
 
 enum HotkeyTransitionAction: Equatable, Sendable {
     case press
+    /// Finish the recording and insert the text.
     case release
-    case releaseAlternate
+    /// Finish the recording, insert the text and press Enter: the dictation
+    /// key was held while speaking and has been let go.
+    case releaseAndSend
     case cancel
     case showHistory
-    /// Toggle mode: the press was suppressed because the app is busy
-    /// (transcription in flight). Does NOT flip toggle state. Lets the
+    /// The press was suppressed because the app is busy (transcription in
+    /// flight). Does NOT start a dictation gesture. Lets the
     /// app play feedback so the user knows the press was received.
     case rejectedBusyPress
     /// Global shortcut to flip LLM text correction on/off without opening
@@ -512,43 +519,11 @@ struct HotkeyShortcutResult: Equatable {
 
 struct HotkeyShortcutState {
     private var primaryModifierDown = false
-    /// Whether we actually OBSERVED the primary modifier's own
-    /// flagsChanged press (as opposed to adopting it as already-held
-    /// via `adoptPrimaryModifierDown`). Disambiguates the next
-    /// keycode==shortcut.keycode event: after an observed press it is
-    /// the key's RELEASE (toggle semantics — the shared mask may stay
-    /// set by the same modifier on the other side of the keyboard);
-    /// after an adoption it is a genuine PRESS arriving.
-    private var primaryPressObserved = false
     private var shortcutDown = false
-
-    var isEngaged: Bool { primaryModifierDown || shortcutDown }
 
     mutating func reset() {
         primaryModifierDown = false
-        primaryPressObserved = false
         shortcutDown = false
-    }
-
-    /// Adopts the shortcut's primary modifier key as already held down
-    /// (without having observed its press).
-    ///
-    /// Recovery for a hold-mode interaction that could never work
-    /// otherwise: the alternate-completion shortcut is often built on
-    /// the SAME modifier key as the primary dictation hotkey (e.g.
-    /// primary "Right Command", alternate "Control + Right Command").
-    /// That modifier is necessarily pressed BEFORE the recording starts
-    /// — pressing it IS what starts the recording — and
-    /// `transitionEnterShortcut` ignores events while not recording, so
-    /// the enter state machine never sees the flagsChanged that would
-    /// set `primaryModifierDown`. Without adopting it here, the chord
-    /// can never report a press mid-recording no matter which extra
-    /// modifier the user adds. Called by `HotkeyTransitionState` on the
-    /// not-recording → recording edge, only when the primary hotkey and
-    /// the enter shortcut share the same (modifier) keycode.
-    mutating func adoptPrimaryModifierDown() {
-        primaryModifierDown = true
-        primaryPressObserved = false
     }
 
     mutating func consume(_ event: HotkeyEventSnapshot,
@@ -583,29 +558,13 @@ struct HotkeyShortcutState {
 
         if event.keycode == shortcut.keycode {
             if primaryModifierDown {
-                if primaryPressObserved {
-                    // We watched this physical key go down, so the next
-                    // event for THIS keycode is its release — even when
-                    // the shared mask stays set by the same modifier on
-                    // the other side of the keyboard (right Option
-                    // released while left Option is held).
-                    primaryModifierDown = false
-                    primaryPressObserved = false
-                } else if event.flags.contains(primaryMask) {
-                    // Adopted-as-held, and now a real press event for
-                    // this keycode arrives with the mask set — e.g. the
-                    // user released and re-pressed the key mid-recording
-                    // (the release itself would land in the branch
-                    // below and clear the adoption).
-                    primaryPressObserved = true
-                } else {
-                    // Adopted-as-held, and the mask is gone: the key we
-                    // adopted has actually been released.
-                    primaryModifierDown = false
-                }
+                // We watched this physical key go down, so the next event for
+                // THIS keycode is its release, even when the shared mask stays
+                // set by the same modifier on the other side of the keyboard
+                // (right Option released while left Option is held).
+                primaryModifierDown = false
             } else if event.flags.contains(primaryMask) {
                 primaryModifierDown = true
-                primaryPressObserved = true
             }
         }
 
@@ -631,62 +590,75 @@ struct HotkeyShortcutState {
     }
 }
 
+/// One key, two gestures:
+/// - tap: the recording stays on until the next press, which inserts the text;
+/// - hold: the recording lasts while the key is down; letting go inserts the
+///   text and presses Enter.
+/// The recording starts on the key going down in both cases, so nothing is
+/// lost while it is still unknown which gesture it is. Whatever is ambiguous
+/// counts as a tap: an extra press fixes that, a sent message cannot be unsent.
+enum DictationKeyPhase: Equatable {
+    case idle
+    /// The key is down since this moment and the recording is on.
+    case held(since: TimeInterval)
+    /// The key is up and the recording is on until the next press.
+    case latched
+}
+
 struct HotkeyTransitionState {
     private var standardShortcutState = HotkeyShortcutState()
-    private var enterShortcutState = HotkeyShortcutState()
     private var historyShortcutState = HotkeyShortcutState()
     private var correctionShortcutState = HotkeyShortcutState()
     private var rewriteShortcutState = HotkeyShortcutState()
     private var rewriteStyleShortcutState = HotkeyShortcutState()
     private var customStyleShortcutStates: [String: HotkeyShortcutState] = [:]
-    private var toggleActive = false
+    private(set) var phase: DictationKeyPhase = .idle
     private var suppressEscapeKeyUp = false
-    /// Previous `isRecording` value seen by `transition(for:...)`, used
-    /// to detect the not-recording → recording edge for
-    /// `enterShortcutState.adoptPrimaryModifierDown()`.
-    private var wasRecording = false
+
+    var isDictationKeyHeld: Bool {
+        if case .held = phase { return true }
+        return false
+    }
 
     mutating func resetAll() {
         standardShortcutState.reset()
-        enterShortcutState.reset()
         historyShortcutState.reset()
         correctionShortcutState.reset()
         rewriteShortcutState.reset()
         rewriteStyleShortcutState.reset()
-        toggleActive = false
+        phase = .idle
         suppressEscapeKeyUp = false
-        wasRecording = false
     }
 
-    mutating func resetToggleState() {
-        toggleActive = false
+    /// The recording ended some other way. A key that is still down then
+    /// finishes nothing when it comes up.
+    mutating func resetDictationGesture() {
+        phase = .idle
+    }
+
+    /// The release of the held key was missed (the event tap was off for a
+    /// moment), so how long it was held is unknown: keep recording until the
+    /// next press rather than guess.
+    mutating func dictationKeyReleaseMissed() {
+        standardShortcutState.reset()
+        latchIfHeld()
+    }
+
+    private mutating func latchIfHeld() {
+        if isDictationKeyHeld { phase = .latched }
     }
 
     /// `canStartRecording` mirrors the app-side guard on handlePress
-    /// (ready, not recording, not busy, not terminating). Toggle mode
-    /// consults it before flipping state — see the `.toggle` case.
-    /// Defaults to true so hold-mode behaviour and existing callers
-    /// are unchanged.
+    /// (ready, not recording, not busy, not terminating): a press the app
+    /// would discard must not start a gesture.
     mutating func transition(
         for event: HotkeyEventSnapshot,
         hotkey: HotkeyChoice,
-        enterHotkey: HotkeyChoice = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
-                                                 modifiers: .maskAlternate),
-        alternateCompletionEnabled: Bool = true,
         historyHotkey: HotkeyChoice = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
                                                    modifiers: .maskShift),
-        // Left Command, deliberately NOT built on Right Command (the
-        // primary dictation key): every other hotkey here (enter, history)
-        // shares Right Command as its base and relies on
-        // HotkeyShortcutState's "adopt the already-held primary modifier"
-        // mechanism, which reacts to ANY event carrying one of a
-        // shortcut's required modifier flags while that base key is held
-        // -- including flags from a DIFFERENT shortcut's chord. A
-        // correction hotkey sharing Right Command would risk firing
-        // mid-recording whenever the user's own configured enter-chord
-        // modifier is pressed (reproduced with the default Right Command +
-        // Control combination during development). A distinct physical
-        // base key sidesteps that whole class of collision.
+        // Left Command, deliberately NOT built on Right Command (the primary
+        // dictation key): a chord sharing that key would collide with the
+        // dictation gesture itself.
         correctionHotkey: HotkeyChoice = hotkeyChoice(forKeycode: LEFT_COMMAND_KEYCODE),
         // NB: deliberately NOT built on a modifier base. Left Command is
         // claimed by the correction hotkey (BARE LCmd fires on the
@@ -699,23 +671,9 @@ struct HotkeyTransitionState {
         rewriteHotkey: HotkeyChoice = hotkeyChoice(forKeycode: 105),          // F13
         rewriteStyleHotkey: HotkeyChoice = hotkeyChoice(forKeycode: 107),     // F14
         customStyleHotkeys: [CustomStyleHotkey] = [],
-        triggerMode: TriggerMode,
         isRecording: Bool,
         canStartRecording: Bool = true
     ) -> HotkeyTransitionResult {
-        // Recording-start edge: if the enter (alternate completion)
-        // shortcut is built on the same modifier keycode as the primary
-        // dictation hotkey, that modifier is already held down (it is
-        // what started the recording) — see
-        // HotkeyShortcutState.adoptPrimaryModifierDown. Adopt it BEFORE
-        // this event is dispatched to the sub-state-machines so the
-        // very first mid-recording event can complete the chord.
-        if isRecording, !wasRecording,
-           hotkey.isModifier, hotkey.keycode == enterHotkey.keycode {
-            enterShortcutState.adoptPrimaryModifierDown()
-        }
-        wasRecording = isRecording
-
         if event.keycode == ESCAPE_KEYCODE {
             return transitionEscape(for: event, isRecording: isRecording)
         }
@@ -730,19 +688,6 @@ struct HotkeyTransitionState {
             return correction
         }
 
-        // NB: rewrite checks run AFTER the enter-chord check — a rewrite
-        // hotkey sharing a modifier with the user's enter chord must not
-        // steal that chord mid-recording (the enter state machine only
-        // engages while recording or already engaged, so outside a
-        // recording the rewrite hotkeys still see every event).
-        if alternateCompletionEnabled {
-            if let completion = transitionEnterShortcut(for: event,
-                                                         isRecording: isRecording,
-                                                         enterHotkey: enterHotkey) {
-                return completion
-            }
-        }
-
         if let rewrite = transitionRewriteShortcut(for: event, rewriteHotkey: rewriteHotkey) {
             return rewrite
         }
@@ -755,45 +700,50 @@ struct HotkeyTransitionState {
             return activation
         }
 
-        let shortcutResult = standardShortcutState.consume(event, shortcut: hotkey)
-
-        switch triggerMode {
-        case .hold:
-            var actions: [HotkeyTransitionAction] = []
-            if shortcutResult.edge == .press { actions.append(.press) }
-            if shortcutResult.edge == .release { actions.append(.release) }
-            guard shortcutResult.edge != .pass || shortcutResult.suppress else { return .pass }
-            return HotkeyTransitionResult(suppress: shortcutResult.suppress, actions: actions)
-        case .toggle:
-            // Toggle mode: every press flips between "start recording"
-            // and "stop recording". Releases are no-ops.
-            guard shortcutResult.edge != .pass else {
-                return shortcutResult.suppress ? .suppressOnly : .pass
-            }
-            guard shortcutResult.edge == .press else {
-                return shortcutResult.suppress ? .suppressOnly : .pass
-            }
-            if toggleActive {
-                toggleActive = false
-                return HotkeyTransitionResult(suppress: shortcutResult.suppress, actions: [.release])
-            }
-            // A press the app will reject (model loading, a
-            // transcription in flight, terminating) must not flip the
-            // toggle. Otherwise the rejected press strands
-            // toggleActive at true, the NEXT press emits a .release
-            // the app discards, and only the third press records —
-            // with zero feedback in between. Same gate-callback
-            // pattern Escape uses via isRecording.
-            // .rejectedBusyPress lets the app play feedback without
-            // flipping toggle state — handlePress() is never reached
-            // in toggle mode because the state machine gates it here.
-            guard canStartRecording else {
-                return HotkeyTransitionResult(suppress: shortcutResult.suppress,
-                                              actions: [.rejectedBusyPress])
-            }
-            toggleActive = true
-            return HotkeyTransitionResult(suppress: shortcutResult.suppress, actions: [.press])
+        // Another key while a bare modifier is down is a keyboard shortcut
+        // (right Command + V), not push-to-talk: never finish it with Enter.
+        if hotkey.isModifier, event.typeRawValue == CGEventType.keyDown.rawValue {
+            latchIfHeld()
         }
+
+        let shortcutResult = standardShortcutState.consume(event, shortcut: hotkey)
+        let action: HotkeyTransitionAction?
+        switch shortcutResult.edge {
+        case .press:
+            action = dictationKeyPressed(at: event.timestamp,
+                                         isRecording: isRecording,
+                                         canStartRecording: canStartRecording)
+        case .release:
+            action = dictationKeyReleased(at: event.timestamp)
+        case .suppress, .pass:
+            action = nil
+        }
+        return HotkeyTransitionResult(suppress: shortcutResult.suppress,
+                                      actions: action.map { [$0] } ?? [])
+    }
+
+    private mutating func dictationKeyPressed(at timestamp: TimeInterval,
+                                              isRecording: Bool,
+                                              canStartRecording: Bool) -> HotkeyTransitionAction {
+        if phase != .idle || isRecording {
+            phase = .idle
+            return .release
+        }
+        // .rejectedBusyPress lets the app play feedback: handlePress() is
+        // never reached for a press that could not start a recording.
+        guard canStartRecording else { return .rejectedBusyPress }
+        phase = .held(since: timestamp)
+        return .press
+    }
+
+    private mutating func dictationKeyReleased(at timestamp: TimeInterval) -> HotkeyTransitionAction? {
+        guard case .held(let since) = phase else { return nil }
+        guard timestamp - since >= DICTATION_KEY_HOLD_SECONDS else {
+            phase = .latched
+            return nil
+        }
+        phase = .idle
+        return .releaseAndSend
     }
 
     private mutating func transitionHistoryShortcut(
@@ -805,9 +755,12 @@ struct HotkeyTransitionState {
         switch shortcutResult.edge {
         case .press:
             standardShortcutState.reset()
-            enterShortcutState.reset()
-            if !isRecording {
-                toggleActive = false
+            if isDictationKeyHeld {
+                // The chord shares the dictation key; the recording it started
+                // on the way in goes on until the next press.
+                phase = .latched
+            } else if !isRecording {
+                phase = .idle
             }
             return HotkeyTransitionResult(suppress: shortcutResult.suppress,
                                           actions: [.showHistory])
@@ -819,7 +772,7 @@ struct HotkeyTransitionState {
     }
 
     /// Unlike transitionHistoryShortcut, this deliberately does NOT reset
-    /// standardShortcutState/enterShortcutState/toggleActive on press --
+    /// standardShortcutState or the dictation phase on press --
     /// toggling correction is unrelated to an in-progress dictation
     /// gesture and must not cancel or interfere with one.
     private mutating func transitionCorrectionShortcut(
@@ -896,26 +849,6 @@ struct HotkeyTransitionState {
         return nil
     }
 
-    private mutating func transitionEnterShortcut(
-        for event: HotkeyEventSnapshot,
-        isRecording: Bool,
-        enterHotkey: HotkeyChoice
-    ) -> HotkeyTransitionResult? {
-        guard isRecording || enterShortcutState.isEngaged else { return nil }
-        let shortcutResult = enterShortcutState.consume(event, shortcut: enterHotkey)
-        switch shortcutResult.edge {
-        case .press where isRecording:
-            standardShortcutState.reset()
-            toggleActive = false
-            return HotkeyTransitionResult(suppress: shortcutResult.suppress,
-                                          actions: [.releaseAlternate])
-        case .press, .release, .suppress:
-            return shortcutResult.suppress ? .suppressOnly : nil
-        case .pass:
-            return nil
-        }
-    }
-
     private mutating func transitionEscape(
         for event: HotkeyEventSnapshot,
         isRecording: Bool
@@ -926,6 +859,7 @@ struct HotkeyTransitionState {
             }
             guard isRecording else { return .pass }
             suppressEscapeKeyUp = true
+            phase = .idle
             return event.isAutoRepeat
                 ? .suppressOnly
                 : HotkeyTransitionResult(suppress: true, actions: [.cancel])
@@ -949,9 +883,6 @@ final class HotkeyListener {
 
     /// User's current hotkey (set via Settings → Hotkey submenu).
     var hotkey: HotkeyChoice = hotkeyChoice(forKeycode: DEFAULT_HOTKEY_KEYCODE)
-    var enterHotkey: HotkeyChoice = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
-                                                 modifiers: .maskAlternate)
-    var alternateCompletionEnabled = true
     var historyHotkey: HotkeyChoice = hotkeyChoice(forKeycode: RIGHT_COMMAND_KEYCODE,
                                                    modifiers: .maskShift)
     var correctionHotkey: HotkeyChoice = hotkeyChoice(forKeycode: LEFT_COMMAND_KEYCODE)
@@ -960,31 +891,32 @@ final class HotkeyListener {
     /// Activation hotkeys for user-created rewrite modes; re-set whenever
     /// the user edits their custom modes in Settings.
     var customStyleHotkeys: [CustomStyleHotkey] = []
-    var triggerMode: TriggerMode = .hold
 
-    /// onPress fires when a recording should start (press in hold mode,
-    /// or first press in toggle mode). onRelease fires when it should
-    /// stop (release in hold mode, or second press in toggle mode).
+    /// The dictation key is physically down and its recording is running.
+    var isDictationKeyHeld: Bool { transitionState.isDictationKeyHeld }
+
+    /// onPress fires when a recording should start (the key goes down).
+    /// onRelease fires when it should stop with the text inserted (the
+    /// second press); onReleaseAndSend when the key was held and let go.
     /// onCancel fires for Escape while a recording is active.
     var onPress: (() -> Void)?
     var onRelease: ((TimeInterval) -> Void)?
-    var onReleaseAlternate: ((TimeInterval) -> Void)?
+    var onReleaseAndSend: ((TimeInterval) -> Void)?
     var onCancel: (() -> Void)?
     var onShowHistory: (() -> Void)?
     var onToggleCorrection: (() -> Void)?
     var onToggleRewrite: (() -> Void)?
     var onCycleRewriteStyle: (() -> Void)?
     var onActivateRewriteStyle: ((String) -> Void)?
-    /// Toggle mode: a press arrived while the app is busy (transcription
-    /// in flight). The toggle did NOT flip. Play feedback so the user
+    /// A press arrived while the app is busy (transcription in flight) and
+    /// started nothing. Play feedback so the user
     /// knows the press was received but rejected.
     var onRejectedBusyPress: (() -> Void)?
     var isRecordingActive: (() -> Bool)?
     /// Asks the app whether a new recording would actually start if
     /// onPress fired right now (ready, idle, not transcribing, not
-    /// terminating). Toggle mode uses it so a press the app would
-    /// silently discard doesn't flip the toggle state and leave the
-    /// next press emitting a swallowed .release. nil (or no callback
+    /// terminating), so that a press the app would silently discard does
+    /// not start a gesture. nil (or no callback
     /// installed) is treated as "would start".
     var canStartRecording: (() -> Bool)?
 
@@ -1008,11 +940,15 @@ final class HotkeyListener {
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let listener = Unmanaged<HotkeyListener>.fromOpaque(userInfo).takeUnretainedValue()
+                let isKeyEvent = type == .keyDown || type == .keyUp || type == .flagsChanged
                 let snapshot = HotkeyEventSnapshot(
                     typeRawValue: type.rawValue,
                     keycode: CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode)),
                     flagsRawValue: event.flags.rawValue,
-                    isAutoRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+                    isAutoRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+                    // NSEvent gives seconds; the raw CGEvent unit depends on the Mac.
+                    timestamp: (isKeyEvent ? NSEvent(cgEvent: event)?.timestamp : nil)
+                        ?? ProcessInfo.processInfo.systemUptime
                 )
                 let shouldSuppress = MainActor.assumeIsolated {
                     listener.handleTapCallback(snapshot)
@@ -1054,18 +990,6 @@ final class HotkeyListener {
         log("HotkeyListener: hotkey changed → \(choice.name)")
     }
 
-    func setEnterHotkey(_ choice: HotkeyChoice) {
-        enterHotkey = choice
-        transitionState.resetAll()
-        log("HotkeyListener: alternate completion hotkey changed → \(choice.name)")
-    }
-
-    func setAlternateCompletionEnabled(_ enabled: Bool) {
-        alternateCompletionEnabled = enabled
-        transitionState.resetAll()
-        log("HotkeyListener: alternate completion → \(enabled ? "enabled" : "disabled")")
-    }
-
     func setHistoryHotkey(_ choice: HotkeyChoice) {
         historyHotkey = choice
         transitionState.resetAll()
@@ -1096,14 +1020,6 @@ final class HotkeyListener {
         log("HotkeyListener: custom rewrite style hotkeys changed (\(hotkeys.count))")
     }
 
-    func setTriggerMode(_ mode: TriggerMode) {
-        // Reset toggle state when switching modes so we don't get
-        // stuck in mid-toggle from a previous session.
-        if mode != triggerMode { transitionState.resetToggleState() }
-        triggerMode = mode
-        log("HotkeyListener: trigger mode → \(mode.rawValue)")
-    }
-
     private func handleTapCallback(_ event: HotkeyEventSnapshot) -> Bool {
         if event.typeRawValue == CGEventType.tapDisabledByTimeout.rawValue
             || event.typeRawValue == CGEventType.tapDisabledByUserInput.rawValue {
@@ -1111,19 +1027,20 @@ final class HotkeyListener {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 log("HotkeyListener: event tap re-enabled after \(event.typeRawValue)")
             }
+            if transitionState.isDictationKeyHeld,
+               !CGEventSource.keyState(.combinedSessionState, key: hotkey.keycode) {
+                transitionState.dictationKeyReleaseMissed()
+            }
             return false
         }
 
         let result = transitionState.transition(for: event,
                                                 hotkey: hotkey,
-                                                enterHotkey: enterHotkey,
-                                                alternateCompletionEnabled: alternateCompletionEnabled,
                                                 historyHotkey: historyHotkey,
                                                 correctionHotkey: correctionHotkey,
                                                 rewriteHotkey: rewriteHotkey,
                                                 rewriteStyleHotkey: rewriteStyleHotkey,
                                                 customStyleHotkeys: customStyleHotkeys,
-                                                triggerMode: triggerMode,
                                                 isRecording: isRecordingActive?() ?? false,
                                                 canStartRecording: canStartRecording?() ?? true)
         dispatchHotkeyActions(result.actions)
@@ -1144,7 +1061,7 @@ final class HotkeyListener {
             switch action {
             case .press: onPress?()
             case .release: onRelease?(detectedAt)
-            case .releaseAlternate: onReleaseAlternate?(detectedAt)
+            case .releaseAndSend: onReleaseAndSend?(detectedAt)
             case .cancel: onCancel?()
             case .showHistory: onShowHistory?()
             case .toggleCorrection: onToggleCorrection?()
@@ -1158,8 +1075,8 @@ final class HotkeyListener {
 
     /// Called when the recording stops via a path other than the
     /// hotkey (auto-release at max duration, app quitting, etc.) so
-    /// toggle mode doesn't end up offset by one.
-    func resetToggleState() {
-        transitionState.resetToggleState()
+    /// the next press starts a new recording instead of ending this one.
+    func resetDictationGesture() {
+        transitionState.resetDictationGesture()
     }
 }

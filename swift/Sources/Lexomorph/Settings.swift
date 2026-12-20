@@ -26,8 +26,6 @@ import UniformTypeIdentifiers
 final class Settings: @unchecked Sendable {
     private static let keyHotkeyKeycode = "hotkey_keycode"
     private static let keyHotkeyModifiers = "hotkey_modifiers"
-    private static let keyEnterHotkeyKeycode = "enter_hotkey_keycode"
-    private static let keyEnterHotkeyModifiers = "enter_hotkey_modifiers"
     private static let keyHistoryHotkeyKeycode = "history_hotkey_keycode"
     private static let keyHistoryHotkeyModifiers = "history_hotkey_modifiers"
     private static let keyCorrectionHotkeyKeycode = "correction_hotkey_keycode"
@@ -36,10 +34,7 @@ final class Settings: @unchecked Sendable {
     private static let keyRewriteToggleHotkeyModifiers = "rewrite_toggle_hotkey_modifiers"
     private static let keyRewriteStyleHotkeyKeycode = "rewrite_style_hotkey_keycode"
     private static let keyRewriteStyleHotkeyModifiers = "rewrite_style_hotkey_modifiers"
-    private static let keyPrimaryCompletionBehavior = "primary_completion_behavior_v1"
-    private static let keyAlternateCompletionEnabled = "alternate_completion_enabled_v1"
     private static let keyInterfaceLanguage = "interface_language"
-    private static let keyTriggerMode = "trigger_mode"
     private static let keyPasteSuffix = "paste_suffix"
     private static let keyRecentTranscripts = "recent_transcripts"
     private static let keyRecentTranscriptHistory = "recent_transcript_history"
@@ -267,65 +262,8 @@ final class Settings: @unchecked Sendable {
         hotkeyModifiers = choice.requiredModifiers
     }
 
-    var enterHotkeyKeycode: CGKeyCode {
-        get {
-            normalizedHotkeyKeycode(storedValue: defaults.object(forKey: Self.keyEnterHotkeyKeycode))
-                ?? RIGHT_COMMAND_KEYCODE
-        }
-        set {
-            let normalized = normalizedHotkeyKeycode(storedValue: NSNumber(value: Int(newValue)))
-                ?? RIGHT_COMMAND_KEYCODE
-            defaults.set(Int(normalized), forKey: Self.keyEnterHotkeyKeycode)
-        }
-    }
-
-    var enterHotkeyModifiers: CGEventFlags {
-        get {
-            let raw = defaults.object(forKey: Self.keyEnterHotkeyModifiers) as? NSNumber
-            if raw == nil { return .maskAlternate }
-            return CGEventFlags(rawValue: raw?.uint64Value ?? 0)
-                .intersection(HOTKEY_SHORTCUT_MODIFIER_MASK)
-        }
-        set {
-            defaults.set(NSNumber(value: newValue.intersection(HOTKEY_SHORTCUT_MODIFIER_MASK).rawValue),
-                         forKey: Self.keyEnterHotkeyModifiers)
-        }
-    }
-
-    var configuredEnterHotkey: HotkeyChoice {
-        hotkeyChoice(forKeycode: enterHotkeyKeycode, modifiers: enterHotkeyModifiers)
-    }
-
-    func setConfiguredEnterHotkey(_ choice: HotkeyChoice) {
-        enterHotkeyKeycode = choice.keycode
-        enterHotkeyModifiers = choice.requiredModifiers
-    }
-
-    var primaryCompletionBehavior: DictationCompletionBehavior {
-        get {
-            guard let raw = defaults.string(forKey: Self.keyPrimaryCompletionBehavior),
-                  let behavior = DictationCompletionBehavior(rawValue: raw) else {
-                // Preserve the behavior of releases before v0.2.35.
-                return .insert
-            }
-            return behavior
-        }
-        set { defaults.set(newValue.rawValue, forKey: Self.keyPrimaryCompletionBehavior) }
-    }
-
-    var alternateCompletionEnabled: Bool {
-        get {
-            guard defaults.object(forKey: Self.keyAlternateCompletionEnabled) != nil else {
-                // The alternate finish shortcut was always enabled before v0.2.35.
-                return true
-            }
-            return defaults.bool(forKey: Self.keyAlternateCompletionEnabled)
-        }
-        set { defaults.set(newValue, forKey: Self.keyAlternateCompletionEnabled) }
-    }
-
     /// Delay between pasting the transcribed text and posting the
-    /// Return key when the completion behavior includes "+ Enter".
+    /// Return key after a push-to-talk dictation.
     /// Some apps (Electron, VMs) need a beat to process the paste
     /// before they can handle a keystroke. Stored in milliseconds;
     /// the default (120) matches the original hardcoded constant.
@@ -488,16 +426,6 @@ final class Settings: @unchecked Sendable {
             defaults.set(newValue.rawValue, forKey: Self.keyInterfaceLanguage)
             if previous != newValue.rawValue { recordSyncedPrefLocalChange("interface_language") }
         }
-    }
-
-    var triggerMode: TriggerMode {
-        get {
-            if let v = defaults.string(forKey: Self.keyTriggerMode), let m = TriggerMode(rawValue: v) {
-                return m
-            }
-            return .toggle
-        }
-        set { defaults.set(newValue.rawValue, forKey: Self.keyTriggerMode) }
     }
 
     var agentEnabled: Bool {

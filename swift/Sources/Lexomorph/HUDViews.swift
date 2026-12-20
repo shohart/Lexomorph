@@ -40,17 +40,6 @@ import UniformTypeIdentifiers
 // All UI state lives here; subsystems (HotkeyListener, AudioCapture,
 // TranscriptionWorker, UpdateCheck, …) hold their own state but
 // call back into `LexomorphApp` for anything that touches the menu.
-enum DictationReleaseShortcut: Equatable {
-    case standard
-    case alternate
-}
-func shouldPressEnterAfterDictation(
-    shortcut: DictationReleaseShortcut,
-    primaryBehavior: DictationCompletionBehavior
-) -> Bool {
-    let behavior = shortcut == .standard ? primaryBehavior : primaryBehavior.opposite
-    return behavior.pressesEnter
-}
 @MainActor
 final class CorrectionShareCleanupDelegate: NSObject, @preconcurrency NSSharingServicePickerDelegate, NSSharingServiceDelegate {
     private let cleanup: (String) -> Void

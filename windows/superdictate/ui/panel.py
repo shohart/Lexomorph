@@ -485,7 +485,6 @@ class ControlPanel(QMainWindow):
         self._shortcut_keys: dict[str, QLabel] = {}
         rows = (
             ("mic", "panel_hotkey", "hotkey"),
-            ("keyboard", "panel_hotkey_enter", "enter_hotkey"),
             ("clock", "panel_hotkey_history", "history_hotkey"),
         )
         for row, (icon_name, label_key, attribute) in enumerate(rows):
@@ -765,12 +764,6 @@ class ControlPanel(QMainWindow):
 
         for attribute, label in self._shortcut_labels.items():
             label.setText(hotkey_name(getattr(settings, attribute), i18n.language()))
-        alternate = settings.primary_completion_behavior.opposite
-        self._shortcut_keys["enter_hotkey"].setText(i18n.tr(
-            "panel_hotkey_enter" if alternate.presses_enter else "panel_hotkey_insert"))
-        if not settings.alternate_completion_enabled:
-            self._shortcut_labels["enter_hotkey"].setText("-")
-
         self._model_label.setText(i18n.tr(
             "settings_model_gigaam_v3"
             if settings.speech_model_profile == asr.PROFILE_GIGAAM_V3

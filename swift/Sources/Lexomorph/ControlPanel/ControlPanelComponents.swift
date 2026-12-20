@@ -529,20 +529,6 @@ extension LexomorphControlPanelApp {
         }
     }
 
-    func localizedCompletionBehavior(_ behavior: DictationCompletionBehavior) -> String {
-        switch behavior {
-        case .insert: return t("Вставить", "Insert")
-        case .insertAndEnter: return t("Вставить + Enter", "Insert + Enter")
-        }
-    }
-
-    func localizedTriggerModeShort(_ mode: TriggerMode) -> String {
-        switch mode {
-        case .hold: return t("Удерживать", "Hold")
-        case .toggle: return t("Нажать", "Toggle")
-        }
-    }
-
     func permissionTitle(_ permission: Permission) -> String {
         switch permission {
         case .microphone: return t("Микрофон", "Microphone")

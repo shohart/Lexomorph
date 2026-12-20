@@ -386,7 +386,6 @@ func audioInputSetupRowState(isSpeechModelReady: Bool,
 
 func hotkeySetupRowState(isReady: Bool,
                                  hotkeyTestSucceeded: Bool,
-                                 triggerMode: TriggerMode,
                                  hotkeyName: String,
                                  failure: StartupFailure?) -> SetupChecklistRowState {
     if let failure, failure.stage == .hotkeyListener {
@@ -395,18 +394,17 @@ func hotkeySetupRowState(isReady: Bool,
                                       buttonTitle: "Retry")
     }
 
-    let verb = triggerMode == .hold ? "Hold" : "Press"
     if !isReady {
         return SetupChecklistRowState(detail: "Available after the model, audio input, and permissions are ready.",
                                       status: "Waiting",
                                       buttonTitle: nil)
     }
     if hotkeyTestSucceeded {
-        return SetupChecklistRowState(detail: "\(verb) \(hotkeyName) to dictate.",
+        return SetupChecklistRowState(detail: "Press \(hotkeyName) to dictate.",
                                       status: "Detected",
                                       buttonTitle: nil)
     }
-    return SetupChecklistRowState(detail: "\(verb) \(hotkeyName). A quick tap is enough to confirm the hotkey.",
+    return SetupChecklistRowState(detail: "Press \(hotkeyName). A quick tap is enough to confirm the hotkey.",
                                   status: "Ready to test",
                                   buttonTitle: nil)
 }

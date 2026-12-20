@@ -284,10 +284,10 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
         hotkey.onPress = { [weak self] in self?.handlePress() }
         hotkey.onRelease = { [weak self] detectedAt in
-            self?.handleRelease(shortcut: .standard, hotkeyDetectedAt: detectedAt)
+            self?.handleRelease(hotkeyDetectedAt: detectedAt)
         }
-        hotkey.onReleaseAlternate = { [weak self] detectedAt in
-            self?.handleRelease(shortcut: .alternate, hotkeyDetectedAt: detectedAt)
+        hotkey.onReleaseAndSend = { [weak self] detectedAt in
+            self?.handleRelease(pressEnter: true, hotkeyDetectedAt: detectedAt)
         }
         hotkey.onCancel = { [weak self] in self?.cancelActiveRecording(reason: "escape") }
         hotkey.onShowHistory = { [weak self] in self?.toggleHistoryOverlay() }
@@ -318,10 +318,10 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         // see VocabularyLearnedToastController.isRecordingActive.
         vocabularyLearnedToastController.isRecordingActive = { [weak self] in self?.isRecording == true }
         // Mirrors the first guard in handlePress — if this returns
-        // false the press would be silently discarded, so toggle mode
-        // must not flip state for it. The missing-permissions case is
+        // false the press would be silently discarded, so it must not
+        // start a dictation gesture. The missing-permissions case is
         // deliberately NOT part of the gate: that press gives feedback
-        // (enterPermissionBlockedState), which also resets the toggle.
+        // (enterPermissionBlockedState), which also resets the gesture.
         hotkey.canStartRecording = { [weak self] in
             guard let self else { return false }
             return self.isReady && !self.isRecording && !self.isBusy && !self.isTerminating
@@ -336,14 +336,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             isBusy = false
             hotkey.onPress = nil
             hotkey.onRelease = nil
-            hotkey.onReleaseAlternate = nil
+            hotkey.onReleaseAndSend = nil
             hotkey.onCancel = nil
             hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
             hotkey.isRecordingActive = nil
             hotkey.canStartRecording = nil
-            hotkey.resetToggleState()
+            hotkey.resetDictationGesture()
             hotkey.stop()
             log("readiness failed (\(reason)): hotkey listener unavailable")
             // Without this the icon stays invisible forever even though we're
@@ -419,8 +419,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         // Configure hotkey listener up front so it picks up the user's
         // saved choice the moment the tap goes live.
         hotkey.setHotkey(settings.configuredHotkey)
-        hotkey.setEnterHotkey(settings.configuredEnterHotkey)
-        hotkey.setAlternateCompletionEnabled(settings.alternateCompletionEnabled)
         hotkey.setHistoryHotkey(settings.configuredHistoryHotkey)
         hotkey.setCorrectionHotkey(settings.configuredCorrectionHotkey)
         hotkey.setRewriteHotkey(settings.configuredRewriteToggleHotkey)
@@ -431,7 +429,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                                      choice: hotkeyChoice(forKeycode: CGKeyCode(custom.hotkeyKeycode),
                                                           modifiers: CGEventFlags(rawValue: custom.hotkeyModifiers)))
         })
-        hotkey.setTriggerMode(settings.triggerMode)
         startStartup(reason: "launch")
     }
 
@@ -567,7 +564,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         _ = settings.refreshFromDisk()
         lastKnownLLMUseGPU = settings.llmUseGPU
         lastKnownCheckForUpdates = settings.checkForUpdates
-        hotkey.setTriggerMode(settings.triggerMode)
         applyRecentTranscriptLimit()
         if !settings.showRecordingWaveform {
             hideRecordingHUD()
@@ -979,14 +975,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
         hotkey.isRecordingActive = nil
         hotkey.canStartRecording = nil
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         hotkey.stop()
         if didTouchAudioEngine {
             stopAudioEngineImmediately()
@@ -1051,14 +1047,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
         hotkey.isRecordingActive = nil
         hotkey.canStartRecording = nil
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         hotkey.stop()
         if didTouchAudioEngine {
             stopAudioEngineImmediately()
@@ -1175,14 +1171,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         pendingAudioRouteRefresh = false
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
         hotkey.isRecordingActive = nil
         hotkey.canStartRecording = nil
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         hotkey.stop()
         stopAudioEngineImmediately()
 
@@ -1237,14 +1233,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         startupStatusTitle = "Restarting audio input…"
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
         hotkey.isRecordingActive = nil
         hotkey.canStartRecording = nil
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         hotkey.stop()
         stopAudioEngineImmediately()
         setMenuBarState(.loading)
@@ -1294,14 +1290,14 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         isBusy = false
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
         hotkey.onRejectedBusyPress = nil
         hotkey.isRecordingActive = nil
         hotkey.canStartRecording = nil
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         hotkey.stop()
 
         logPermissionReadinessWait(missing)
@@ -1585,9 +1581,10 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             hideRecordingHUD()
         }
 
-        if silenceAutoStopTracker?.update(level: rawLevel, now: now) == true {
+        // While the key is held, letting go ends the dictation, not a pause.
+        if !hotkey.isDictationKeyHeld, silenceAutoStopTracker?.update(level: rawLevel, now: now) == true {
             log("auto-stop: \(settings.autoStopSilenceSeconds)s of continuous silence, releasing")
-            hotkey.resetToggleState()
+            hotkey.resetDictationGesture()
             handleRelease()
         }
     }
@@ -2285,6 +2282,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             if isBusy, settings.playFeedbackSounds {
                 Sounds.playError()
             }
+            hotkey.resetDictationGesture()
             return
         }
         let missing = missingPermissions()
@@ -2308,6 +2306,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             recoveryJournal?.finish()
             PendingDictationRecovery.remove(recoveryJournal?.url)
             stopAudioEngineImmediately()
+            hotkey.resetDictationGesture()
             log("recording start failed: \(error.localizedDescription)")
             signalDictationFailure()
             return
@@ -2415,7 +2414,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         }
     }
 
-    private func handleRelease(shortcut: DictationReleaseShortcut = .standard,
+    private func handleRelease(pressEnter shouldPressEnterAfterInsertion: Bool = false,
                                hotkeyDetectedAt: TimeInterval? = nil) {
         guard isRecording, !isTerminating else { return }
         let releaseReceivedAt = ProcessInfo.processInfo.systemUptime
@@ -2423,10 +2422,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         let settingsRefreshStartedAt = ProcessInfo.processInfo.systemUptime
         settings.refreshFromDisk()
         let settingsRefreshedAt = ProcessInfo.processInfo.systemUptime
-        let shouldPressEnterAfterInsertion = shouldPressEnterAfterDictation(
-            shortcut: shortcut,
-            primaryBehavior: settings.primaryCompletionBehavior
-        )
         let releasePermissionCheckStartedAt = ProcessInfo.processInfo.systemUptime
         let missing = missingPermissions()
         let releasePermissionCheckCompletedAt = ProcessInfo.processInfo.systemUptime
@@ -2769,7 +2764,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                                                  runDeferredRefresh: Bool = true,
                                                  completion: (() -> Void)? = nil) {
         guard isRecording || audio.isRunning else {
-            hotkey.resetToggleState()
+            hotkey.resetDictationGesture()
             completion?()
             return
         }
@@ -2780,7 +2775,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         let duration = Double(captured.samples.count) / SAMPLE_RATE
         isRecording = false
         stopRecordingLevelMeter(hideHUD: false)
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         unmuteIfWeMuted()
 
         guard !captured.samples.isEmpty else {
@@ -2870,7 +2865,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
 
     private func cancelActiveRecording(reason: String, runDeferredRefresh: Bool = true) {
         guard isRecording || audio.isRunning else {
-            hotkey.resetToggleState()
+            hotkey.resetDictationGesture()
             return
         }
 
@@ -2920,7 +2915,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         cancelMaxDurationAutoRelease()
         hotkey.onPress = nil
         hotkey.onRelease = nil
-        hotkey.onReleaseAlternate = nil
+        hotkey.onReleaseAndSend = nil
         hotkey.onCancel = nil
         hotkey.onShowHistory = nil
         hotkey.onToggleCorrection = nil
@@ -2942,7 +2937,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         stopAudioEngineImmediately()
         isRecording = false
         isBusy = false
-        hotkey.resetToggleState()
+        hotkey.resetDictationGesture()
         unmuteIfWeMuted()
 
         if hadActiveRecording || hadMute {
@@ -3139,7 +3134,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isRecording else { return }
             log("max recording duration reached, releasing")
-            self.hotkey.resetToggleState()
+            self.hotkey.resetDictationGesture()
             self.handleRelease()
         }
         maxDurationWorkItem = work
@@ -4189,7 +4184,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
                               speechModelReady: isSpeechModelReady,
                               missingPermissions: missing,
                               hotkeyName: hotkey.hotkey.name,
-                              triggerMode: settings.triggerMode.rawValue,
                               downloadProgressFraction: speechModelStartupProgressFraction)
         )
     }
@@ -4202,8 +4196,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             return ("transcribing", "Transcribing your last recording.")
         }
         if isReady {
-            let verb = settings.triggerMode == .hold ? "Hold" : "Press"
-            return ("ready", "\(verb) \(hotkey.hotkey.name) to dictate.")
+            return ("ready", "Press \(hotkey.hotkey.name) to dictate.")
         }
         if let failure = startupFailure {
             return ("error", failure.detail)
@@ -4537,9 +4530,7 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         }
         if isReady {
             let hk = localizedHotkeyName(hotkey.hotkey, language: settings.interfaceLanguage)
-            return settings.triggerMode == .hold
-                ? t("Удерживайте \(hk) для диктовки", "Hold \(hk) to dictate")
-                : t("Нажмите \(hk) для диктовки", "Press \(hk) to dictate")
+            return t("Нажмите \(hk) для диктовки", "Press \(hk) to dictate")
         }
         if let failure = startupFailure {
             return failure.statusTitle
@@ -4662,7 +4653,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             permissionLines: permissionLines,
             settingLines: [
                 "Hotkey: \(hotkey.hotkey.name)",
-                "Trigger mode: \(TRIGGER_DISPLAY[settings.triggerMode] ?? settings.triggerMode.rawValue)",
                 "Speech model: \(speechModelProfile.displayName)",
                 "ASR backend: \(asrBackendDescription(language: .english))",
                 "LLM on GPU setting: \(settings.llmUseGPU)",
@@ -4913,7 +4903,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
     private func makeHotkeySetupRow() -> NSView {
         let state = hotkeySetupRowState(isReady: isReady,
                                         hotkeyTestSucceeded: hotkeyTestSucceeded,
-                                        triggerMode: settings.triggerMode,
                                         hotkeyName: hotkey.hotkey.name,
                                         failure: startupFailure)
 
@@ -6187,14 +6176,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
         alert.runModal()
     }
 
-    @objc private func selectTriggerMode(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let m = TriggerMode(rawValue: raw) else { return }
-        settings.triggerMode = m
-        hotkey.setTriggerMode(m)
-        rebuildMenu()
-    }
-
     @objc private func selectPasteSuffix(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let suffix = PasteSuffix(rawValue: raw) else { return }
@@ -6351,7 +6332,6 @@ final class LexomorphApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSM
             Lightweight push-to-talk dictation for Apple Silicon Macs.
 
             Hotkey:  \(hotkey.hotkey.name)
-            Mode:    \(TRIGGER_DISPLAY[settings.triggerMode] ?? settings.triggerMode.rawValue)
             Model:   \(settings.speechModelProfile.aboutModelText)
 
             Local-only dictation. No cloud transcription, no telemetry.

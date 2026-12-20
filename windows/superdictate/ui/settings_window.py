@@ -52,14 +52,13 @@ from PySide6.QtWidgets import (
 from .. import asr, asr_hotwords, audio, hardware, i18n, vocabulary_hygiene
 from ..prompt_overrides import STYLES as PROMPT_STYLES, prompt_key, system_prompt_key
 from ..vocabulary import DraftEntry
-from ..hotkeys import HotkeyChoice, TriggerMode
+from ..hotkeys import HotkeyChoice
 from ..keynames import hotkey_name
 from ..settings import (
     DICTATION_LANGUAGES,
     AccentColor,
     CONTRAST_COLOR,
     ColorSpec,
-    CompletionBehavior,
     HUDBackgroundStyle,
     HUDDisplayMode, HUDSize,
     PasteSuffix,
@@ -613,58 +612,29 @@ class SettingsWindow(QDialog):
         p_lbl = QLabel(i18n.tr("settings_primary_hotkey"))
         p_lbl.setObjectName("Key")
         self._hotkey_button = _hotkey_btn("hotkey")
-        keys_grid.addWidget(_tile(p_lbl, self._hotkey_button), 0, 0)
+        p_head = _with_hint(p_lbl, HintIcon(i18n.tr("settings_dictation_key_hint")),
+                            stretch=False)
+        keys_grid.addWidget(_tile(p_head, self._hotkey_button), 0, 0)
 
-        # Tile (0,1): Alternate completion checkbox + hotkey
-        self._alternate_enabled = QCheckBox(i18n.tr("settings_alternate_enabled"))
-        self._alternate_enabled.setChecked(bool(self._draft.get("alternate_completion_enabled")))
-        self._alternate_enabled.toggled.connect(
-            lambda value: self._update_draft(alternate_completion_enabled=value))
-        alt_head = _with_hint(self._alternate_enabled,
-                              HintIcon(i18n.tr("settings_alternate_hint")),
-                              stretch=False)
-        self._enter_hotkey_button = _hotkey_btn("enter_hotkey")
-        self._enter_hotkey_button.setEnabled(self._alternate_enabled.isChecked())
-        self._alternate_enabled.toggled.connect(self._enter_hotkey_button.setEnabled)
-        keys_grid.addWidget(_tile(alt_head, self._enter_hotkey_button), 0, 1)
-
-        # Tile (1,0): History hotkey
+        # Tile (0,1): History hotkey
         h_lbl = QLabel(i18n.tr("settings_history_hotkey"))
         h_lbl.setObjectName("Key")
         h_head = _with_hint(h_lbl, HintIcon(i18n.tr("settings_history_hotkey_hint")),
                             stretch=False)
         self._history_hotkey_button = _hotkey_btn("history_hotkey")
-        keys_grid.addWidget(_tile(h_head, self._history_hotkey_button), 1, 0)
+        keys_grid.addWidget(_tile(h_head, self._history_hotkey_button), 0, 1)
 
-        # Tile (1,1): Trigger mode
-        t_lbl = QLabel(i18n.tr("settings_trigger_mode"))
-        t_lbl.setObjectName("Key")
-        self._trigger = QComboBox()
-        self._trigger.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self._trigger.setMinimumContentsLength(10)
-        self._trigger.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for val, lbl_key in (
-            (TriggerMode.TOGGLE.value, "settings_trigger_toggle"),
-            (TriggerMode.HOLD.value, "settings_trigger_hold"),
-        ):
-            self._trigger.addItem(i18n.tr(lbl_key), val)
-        t_idx = self._trigger.findData(str(self._draft.get("trigger_mode", "")))
-        self._trigger.setCurrentIndex(t_idx if t_idx >= 0 else 0)
-        self._trigger.currentIndexChanged.connect(
-            lambda _: self._update_draft(trigger_mode=self._trigger.currentData()))
-        keys_grid.addWidget(_tile(t_lbl, self._trigger), 1, 1)
+        # What a tap and a hold of the dictation key do, in plain sight: it
+        # replaced three settings, so it has to be readable without hovering.
+        gesture = QLabel(i18n.tr("settings_dictation_key_gestures"))
+        gesture.setObjectName("Key")
+        gesture.setWordWrap(True)
+        keys_grid.addWidget(gesture, 1, 0, 1, 2)
 
         keys_outer.addLayout(keys_grid)
 
         # Row 2: Two equal-height cards side by side (3 rows each)
         behaviour = Section(i18n.tr("settings_section_behaviour"))
-        self._completion = self._combo(
-            behaviour, "settings_completion", "primary_completion_behavior",
-            [(CompletionBehavior.INSERT.value, i18n.tr("settings_completion_insert")),
-             (CompletionBehavior.INSERT_AND_ENTER.value,
-              i18n.tr("settings_completion_enter"))],
-        )
         self._enter_delay = QSpinBox()
         self._enter_delay.setRange(0, 500)
         self._enter_delay.setSingleStep(10)
@@ -678,6 +648,8 @@ class SettingsWindow(QDialog):
                    for value in ("1", "5", "10")]
         self._history_limit = self._combo(
             behaviour, "settings_history_limit", "recent_transcript_limit", limits)
+        # One row fewer than the card beside it: keep the rows at the top.
+        behaviour.layout().addStretch(1)
 
         recognition = Section(i18n.tr("settings_section_recognition"))
         self._language = self._combo(
